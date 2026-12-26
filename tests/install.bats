@@ -13,6 +13,8 @@ setup() {
   . "${REPO_ROOT}/lib/checksums.sh"
   # shellcheck source=lib/config_gen.sh
   . "${REPO_ROOT}/lib/config_gen.sh"
+  # shellcheck source=lib/service.sh
+  . "${REPO_ROOT}/lib/service.sh"
 
   VALID_P2WPKH="bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4"
   VALID_P2WSH="bc1qrp33g0q5c5txsp9arysrx4k6zdkfs4nce4xj0gdcccefvpysxf3qccfmv3"
@@ -444,4 +446,246 @@ file_mode() {
   [[ "$output" == *"/etc/arcxbt/state.env"* ]]
   [[ "$output" == *"/var/lib/arcxbt/knots/bitcoin.conf"* ]]
 }
+
+# --- Milestone M2: lib/service.sh ---
+
+@test "service.sh: macOS local mode generates M4 Background/LowPriorityIO plists with XML escaping" {
+  local la_dir="${TEST_TMP}/LaunchAgents"
+  local cfg_dir="${TEST_TMP}/a&b<c>\"'dir"
+
+  ARC_TEST_UNAME_S="Darwin" \
+  ARC_LAUNCHAGENTS_DIR="$la_dir" \
+  ARC_SERVICE_NO_ACTIVATE=1 \
+    run arc_install_services "local" "$cfg_dir" "true"
+  [ "$status" -eq 0 ]
+
+  [ -f "${la_dir}/com.arcxbt.knots.plist" ]
+  [ -f "${la_dir}/com.arcxbt.ratum-gateway.plist" ]
+  [ -f "${la_dir}/com.arcxbt.tunnel.plist" ]
+  [ "$(file_mode "${la_dir}/com.arcxbt.knots.plist")" = "600" ]
+  [ "$(file_mode "${la_dir}/com.arcxbt.ratum-gateway.plist")" = "600" ]
+
+  # M4 Efficiency-core scheduling on knots plist only
+  grep -Fq "<key>ProcessType</key>" "${la_dir}/com.arcxbt.knots.plist"
+  grep -Fq "<string>Background</string>" "${la_dir}/com.arcxbt.knots.plist"
+  grep -Fq "<key>LowPriorityIO</key>" "${la_dir}/com.arcxbt.knots.plist"
+  ! grep -Fq "<key>ProcessType</key>" "${la_dir}/com.arcxbt.ratum-gateway.plist"
+
+  # XML escaping of &, <, >, ", '
+  grep -Fq "a&amp;b&lt;c&gt;&quot;&apos;dir" "${la_dir}/com.arcxbt.knots.plist"
+  grep -Fq "a&amp;b&lt;c&gt;&quot;&apos;dir" "${la_dir}/com.arcxbt.ratum-gateway.plist"
+}
+
+@test "service.sh: Linux local mode generates systemd --user units with Restart=always and NoNewPrivileges=true" {
+  local unit_dir="${TEST_TMP}/systemd-user"
+  local cfg_dir="${TEST_TMP}/node%100"
+
+  ARC_TEST_UNAME_S="Linux" \
+  ARC_SYSTEMD_USER_DIR="$unit_dir" \
+  ARC_SERVICE_NO_ACTIVATE=1 \
+    run arc_install_services "local" "$cfg_dir" "true"
+  [ "$status" -eq 0 ]
+
+  [ -f "${unit_dir}/arc-knots.service" ]
+  [ -f "${unit_dir}/arc-ratum-gateway.service" ]
+  [ -f "${unit_dir}/arc-tunnel.service" ]
+  [ "$(file_mode "${unit_dir}/arc-knots.service")" = "600" ]
+
+  grep -Fq "Restart=always" "${unit_dir}/arc-knots.service"
+  grep -Fq "NoNewPrivileges=true" "${unit_dir}/arc-knots.service"
+  grep -Fq "WantedBy=default.target" "${unit_dir}/arc-knots.service"
+  grep -Fq "node%%100" "${unit_dir}/arc-knots.service"
+  grep -Fq "Restart=always" "${unit_dir}/arc-ratum-gateway.service"
+  grep -Fq "NoNewPrivileges=true" "${unit_dir}/arc-ratum-gateway.service"
+}
+
+@test "service.sh: VPS mode generates system systemd units under arcnode" {
+  local sys_dir="${TEST_TMP}/systemd-system"
+  local cfg_dir="${TEST_TMP}/vps-cfg"
+
+  ARC_TEST_UNAME_S="Linux" \
+  ARC_SYSTEMD_SYSTEM_DIR="$sys_dir" \
+  ARC_SERVICE_NO_ACTIVATE=1 \
+    run arc_install_services "vps" "$cfg_dir" "false"
+  [ "$status" -eq 0 ]
+
+  [ -f "${sys_dir}/arc-knots.service" ]
+  [ -f "${sys_dir}/arc-ratum-gateway.service" ]
+  [ ! -e "${sys_dir}/arc-tunnel.service" ]
+  grep -Fq "User=arcnode" "${sys_dir}/arc-knots.service"
+  grep -Fq "Group=arcnode" "${sys_dir}/arc-knots.service"
+  grep -Fq "LimitNOFILE=65535" "${sys_dir}/arc-knots.service"
+  grep -Fq "PrivateTmp=true" "${sys_dir}/arc-knots.service"
+  grep -Fq "NoNewPrivileges=true" "${sys_dir}/arc-knots.service"
+  grep -Fq "WantedBy=multi-user.target" "${sys_dir}/arc-knots.service"
+}
+
+@test "service.sh: arc_configure_shell_path is idempotent on macOS and Linux" {
+  local mac_home="${TEST_TMP}/mac-home"
+  local lin_home="${TEST_TMP}/lin-home"
+  mkdir -p "$mac_home" "$lin_home"
+
+  ARC_TEST_UNAME_S="Darwin" ARC_SHELL_HOME="$mac_home" arc_configure_shell_path "${mac_home}/.arcxbt/bin"
+  ARC_TEST_UNAME_S="Darwin" ARC_SHELL_HOME="$mac_home" arc_configure_shell_path "${mac_home}/.arcxbt/bin"
+  [ "$(grep -Fc "# Added by arc-node-installer" "${mac_home}/.zshrc")" -eq 1 ]
+  [ "$(grep -Fc "# Added by arc-node-installer" "${mac_home}/.zprofile")" -eq 1 ]
+  grep -Fq '.arcxbt/bin' "${mac_home}/.zshrc"
+
+  ARC_TEST_UNAME_S="Linux" ARC_SHELL_HOME="$lin_home" arc_configure_shell_path "${lin_home}/.arcxbt/bin"
+  ARC_TEST_UNAME_S="Linux" ARC_SHELL_HOME="$lin_home" arc_configure_shell_path "${lin_home}/.arcxbt/bin"
+  [ "$(grep -Fc "# Added by arc-node-installer" "${lin_home}/.bashrc")" -eq 1 ]
+  grep -Fq '.arcxbt/bin' "${lin_home}/.bashrc"
+}
+
+@test "service.sh: XML and systemd escapers work identically under shopt -s compat32" {
+  run bash -c '
+    set -euo pipefail
+    shopt -s compat32
+    source "$1"
+    xml_out="$(_arc_xml_escape "a&b<c>\"'\''d")"
+    [ "$xml_out" = "a&amp;b&lt;c&gt;&quot;&apos;d" ]
+    sd_out="$(_arc_systemd_escape_arg "/opt/a\\b\"c%d")"
+    [ "$sd_out" = "\"/opt/a\\\\b\\\"c%%d\"" ]
+  ' _ "${REPO_ROOT}/lib/service.sh"
+  [ "$status" -eq 0 ]
+}
+
+# --- Milestone M2: bin/arc-node & install.sh wiring ---
+
+@test "install.sh: installs bin/arc-node and service units when not --no-launch" {
+  local inst_dir="${TEST_TMP}/inst-m2"
+  local unit_dir="${TEST_TMP}/inst-units"
+
+  ARC_SKIP_DOWNLOAD=1 \
+  ARC_SERVICE_NO_ACTIVATE=1 \
+  ARC_SKIP_LOCAL_SYMLINK=1 \
+  ARC_SKIP_SHELL_PATH=1 \
+  ARC_TEST_UNAME_S="Linux" \
+  ARC_SYSTEMD_USER_DIR="$unit_dir" \
+    run bash "${REPO_ROOT}/install.sh" --non-interactive \
+      --pool-mode solo --config-dir "$inst_dir" \
+      --address "$VALID_P2WPKH" --worker m2-rig
+  [ "$status" -eq 0 ]
+  [ -x "${inst_dir}/bin/arc-node" ]
+  [ -f "${inst_dir}/lib/service.sh" ]
+  [ -f "${unit_dir}/arc-knots.service" ]
+  [ -f "${unit_dir}/arc-ratum-gateway.service" ]
+}
+
+@test "arc-node: status, rental-card, verify --mode mock, and logs work on installed dir" {
+  local node_dir="${TEST_TMP}/node-cli"
+  local unit_dir="${TEST_TMP}/node-units"
+
+  ARC_SKIP_DOWNLOAD=1 \
+  ARC_SERVICE_NO_ACTIVATE=1 \
+  ARC_SKIP_LOCAL_SYMLINK=1 \
+  ARC_SKIP_SHELL_PATH=1 \
+  ARC_TEST_UNAME_S="Linux" \
+  ARC_SYSTEMD_USER_DIR="$unit_dir" \
+    bash "${REPO_ROOT}/install.sh" --non-interactive \
+      --pool-mode solo --config-dir "$node_dir" \
+      --address "$VALID_P2WPKH" --worker cli-rig >/dev/null
+
+  printf 'gateway-line-1\ngateway-line-2\n' > "${node_dir}/logs/ratum-gateway.log"
+
+  ARC_SERVICE_NO_ACTIVATE=1 ARC_SYSTEMD_USER_DIR="$unit_dir" \
+    run "${node_dir}/bin/arc-node" --config-dir "$node_dir" status
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"$VALID_P2WPKH"* ]]
+
+  run "${node_dir}/bin/arc-node" --config-dir "$node_dir" rental-card
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"MININGRIGRENTALS"* ]]
+  [[ "$output" == *"25,920 blocks"* ]]
+
+  run "${node_dir}/bin/arc-node" --config-dir "$node_dir" verify --mode mock --verbose
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"All verification stages passed"* ]]
+
+  run "${node_dir}/bin/arc-node" --config-dir "$node_dir" logs gateway --no-follow -n 1
+  [ "$status" -eq 0 ]
+  [ "$output" = "gateway-line-2" ]
+}
+
+@test "arc-node: switch-pool atomically switches solo/arc/custom, preserves admin_password, blocks placeholder" {
+  local sp_dir="${TEST_TMP}/switch-pool"
+
+  ARC_SKIP_DOWNLOAD=1 ARC_SKIP_LOCAL_SYMLINK=1 \
+    bash "${REPO_ROOT}/install.sh" --non-interactive --no-launch \
+      --pool-mode pool --pool-pubkey "$VALID_PUBKEY" \
+      --config-dir "$sp_dir" --address "$VALID_P2WPKH" --worker sp-rig >/dev/null
+
+  local orig_pw
+  orig_pw="$(jq -r '.api.admin_password' "${sp_dir}/config/datum_gateway_config.json")"
+
+  # Switch to solo
+  run "${sp_dir}/bin/arc-node" --config-dir "$sp_dir" switch-pool solo --no-restart
+  [ "$status" -eq 0 ]
+  [ "$(file_mode "${sp_dir}/config/datum_gateway_config.json")" = "600" ]
+  jq -e --arg pw "$orig_pw" '
+    .datum.pooled_mining_only == false and
+    .datum.pool_host == "" and
+    .datum.pool_pubkey == "" and
+    .api.admin_password == $pw
+  ' "${sp_dir}/config/datum_gateway_config.json" >/dev/null
+
+  # Refuses switching to arc when pools.json still has placeholder pubkey and no --pool-pubkey given
+  run "${sp_dir}/bin/arc-node" --config-dir "$sp_dir" switch-pool arc --no-restart
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"placeholder"* ]]
+
+  # Switch to custom with explicit 128-hex pubkey
+  run "${sp_dir}/bin/arc-node" --config-dir "$sp_dir" switch-pool custom \
+    --pool-host "datum.custom.example" --pool-port 23335 --pool-pubkey "$VALID_PUBKEY" --no-restart
+  [ "$status" -eq 0 ]
+  jq -e --arg pk "$VALID_PUBKEY" --arg pw "$orig_pw" '
+    .datum.pooled_mining_only == true and
+    .datum.pool_host == "datum.custom.example" and
+    .datum.pool_port == 23335 and
+    .datum.pool_pubkey == $pk and
+    .api.admin_password == $pw
+  ' "${sp_dir}/config/datum_gateway_config.json" >/dev/null
+}
+
+@test "arc-node: uninstall preserves knots/ chainstate unless --purge-data --yes is passed" {
+  local un_dir="${TEST_TMP}/uninstall-test"
+  local unit_dir="${TEST_TMP}/uninstall-units"
+
+  ARC_SKIP_DOWNLOAD=1 \
+  ARC_SERVICE_NO_ACTIVATE=1 \
+  ARC_SKIP_LOCAL_SYMLINK=1 \
+  ARC_SKIP_SHELL_PATH=1 \
+  ARC_TEST_UNAME_S="Linux" \
+  ARC_SYSTEMD_USER_DIR="$unit_dir" \
+    bash "${REPO_ROOT}/install.sh" --non-interactive \
+      --pool-mode solo --config-dir "$un_dir" \
+      --address "$VALID_P2WPKH" --worker un-rig >/dev/null
+
+  # Simulate synced blockchain data inside knots/
+  mkdir -p "${un_dir}/knots/blocks"
+  printf 'chainstate-sentinel\n' > "${un_dir}/knots/blocks/blk00000.dat"
+
+  # Default uninstall must remove services/configs/binaries while PRESERVING knots/
+  ARC_SERVICE_NO_ACTIVATE=1 ARC_TEST_UNAME_S="Linux" ARC_SYSTEMD_USER_DIR="$unit_dir" \
+    run "${un_dir}/bin/arc-node" --config-dir "$un_dir" uninstall
+  [ "$status" -eq 0 ]
+  [ ! -e "${unit_dir}/arc-knots.service" ]
+  [ ! -e "${unit_dir}/arc-ratum-gateway.service" ]
+  [ ! -e "${un_dir}/config/datum_gateway_config.json" ]
+  [ ! -e "${un_dir}/bin/arc-node" ]
+  [ -f "${un_dir}/knots/blocks/blk00000.dat" ]
+
+  # --purge-data without --yes in non-interactive mode must refuse and preserve knots/
+  ARC_SERVICE_NO_ACTIVATE=1 ARC_TEST_UNAME_S="Linux" ARC_SYSTEMD_USER_DIR="$unit_dir" \
+    run "${REPO_ROOT}/bin/arc-node" --config-dir "$un_dir" uninstall --purge-data
+  [ "$status" -ne 0 ]
+  [ -f "${un_dir}/knots/blocks/blk00000.dat" ]
+
+  # --purge-data --yes removes knots/
+  ARC_SERVICE_NO_ACTIVATE=1 ARC_TEST_UNAME_S="Linux" ARC_SYSTEMD_USER_DIR="$unit_dir" \
+    run "${REPO_ROOT}/bin/arc-node" --config-dir "$un_dir" uninstall --purge-data --yes
+  [ "$status" -eq 0 ]
+  [ ! -e "${un_dir}/knots" ]
+}
+
 

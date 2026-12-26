@@ -266,9 +266,9 @@ else
   fail "Scenario D placeholder pubkey should be ignored in solo mode"
 fi
 
-# --- Scenario E: Static guardrails across install.sh and lib/*.sh ---
+# --- Scenario E: Static guardrails across install.sh, bin/arc-node, and lib/*.sh ---
 CODE_STRIPPED="${TMP_ROOT}/code_stripped.txt"
-for f in "${REPO_ROOT}/install.sh" "${REPO_ROOT}/lib/"*.sh; do
+for f in "${REPO_ROOT}/install.sh" "${REPO_ROOT}/bin/arc-node" "${REPO_ROOT}/lib/"*.sh; do
   # Strip pure comment lines so explanatory notes never trigger false positives.
   awk '!/^[[:space:]]*#/' "$f" >> "$CODE_STRIPPED"
 done

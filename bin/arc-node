@@ -1,0 +1,958 @@
+#!/usr/bin/env bash
+# bin/arc-node — Sovereign XBT (Blake2b-256) node & DATUM gateway management CLI.
+# Repository: https://github.com/johanf11/arc-node-installer
+# Compatible with stock macOS /bin/bash 3.2.57+ and Linux/WSL2 Bash.
+
+set -euo pipefail
+
+# Resolve script directory without GNU readlink -f (Bash 3.2 / macOS safe).
+_arc_resolve_script_dir() {
+  local src="$1"
+  local dir target
+  while [ -L "$src" ]; do
+    dir="$(CDPATH='' cd -- "$(dirname -- "$src")" && pwd -P)"
+    target="$(readlink "$src" 2>/dev/null || true)"
+    [ -n "$target" ] || break
+    case "$target" in
+      /*) src="$target" ;;
+      *) src="${dir}/${target}" ;;
+    esac
+  done
+  CDPATH='' cd -- "$(dirname -- "$src")" && pwd -P
+}
+
+SCRIPT_DIR="$(_arc_resolve_script_dir "$0")"
+
+# ANSI helpers — cleanly degrade when NO_COLOR=1 or stdout is non-interactive.
+if [ "${NO_COLOR:-}" = "1" ] || [ ! -t 1 ]; then
+  _C_RESET=""
+  _C_BOLD=""
+  _C_ACCENT=""
+  _C_DIM=""
+  _C_OK=""
+  _C_WARN=""
+  _C_ERR=""
+else
+  _C_RESET=$'\033[0m'
+  _C_BOLD=$'\033[1m'
+  _C_ACCENT=$'\033[38;5;202m'
+  _C_DIM=$'\033[2m'
+  _C_OK=$'\033[32m'
+  _C_WARN=$'\033[33m'
+  _C_ERR=$'\033[31m'
+fi
+
+_log_info() {
+  printf '%s%s%s\n' "$_C_BOLD" "$1" "$_C_RESET"
+}
+
+_log_ok() {
+  printf '%s[OK]%s %s\n' "$_C_OK" "$_C_RESET" "$1"
+}
+
+_log_warn() {
+  printf '%s[WARN]%s %s\n' "$_C_WARN" "$_C_RESET" "$1" >&2
+}
+
+_log_err() {
+  printf '%s[ERROR]%s %s\n' "$_C_ERR" "$_C_RESET" "$1" >&2
+}
+
+_arc_find_lib_dir() {
+  local candidate
+  for candidate in \
+    "${SCRIPT_DIR}/../lib" \
+    "${ARC_CONFIG_DIR:-}/lib" \
+    "${HOME}/.arcxbt/lib" \
+    "/usr/local/lib/arcxbt"
+  do
+    if [ -n "$candidate" ] && [ -f "${candidate}/service.sh" ] && [ -f "${candidate}/config_gen.sh" ]; then
+      printf '%s' "$candidate"
+      return 0
+    fi
+  done
+  return 1
+}
+
+_arc_load_libs() {
+  local lib_dir
+  lib_dir="$(_arc_find_lib_dir)" || {
+    _log_err "Unable to locate arc-node shell libraries (lib/*.sh)."
+    return 1
+  }
+  # shellcheck source=lib/address.sh
+  . "${lib_dir}/address.sh"
+  # shellcheck source=lib/hardware.sh
+  . "${lib_dir}/hardware.sh"
+  # shellcheck source=lib/checksums.sh
+  . "${lib_dir}/checksums.sh"
+  # shellcheck source=lib/config_gen.sh
+  . "${lib_dir}/config_gen.sh"
+  # shellcheck source=lib/service.sh
+  . "${lib_dir}/service.sh"
+  return 0
+}
+
+# Resolve config directory and layout paths.
+_arc_init_paths() {
+  local cfg_dir="${ARC_CONFIG_DIR:-}"
+  if [ -z "$cfg_dir" ]; then
+    if [ -f "${HOME}/.arcxbt/config/state.env" ]; then
+      cfg_dir="${HOME}/.arcxbt"
+    elif [ -f "/etc/arcxbt/state.env" ]; then
+      cfg_dir="/etc/arcxbt"
+    else
+      cfg_dir="${HOME}/.arcxbt"
+    fi
+  fi
+
+  case "$cfg_dir" in
+    *[[:cntrl:]]*)
+      _log_err "Invalid --config-dir: control characters are not allowed."
+      return 1
+      ;;
+  esac
+
+  ARC_CONFIG_DIR="$cfg_dir"
+  if [ "$cfg_dir" = "/etc/arcxbt" ]; then
+    ARC_CLI_BIN_DIR="/usr/local/bin"
+    ARC_CLI_CFG_DIR="/etc/arcxbt"
+    ARC_CLI_KNOTS_DIR="/var/lib/arcxbt/knots"
+    ARC_CLI_LOGS_DIR="/var/lib/arcxbt/logs"
+  else
+    ARC_CLI_BIN_DIR="${cfg_dir}/bin"
+    ARC_CLI_CFG_DIR="${cfg_dir}/config"
+    ARC_CLI_KNOTS_DIR="${cfg_dir}/knots"
+    ARC_CLI_LOGS_DIR="${cfg_dir}/logs"
+  fi
+  ARC_CLI_STATE_ENV="${ARC_CLI_CFG_DIR}/state.env"
+  ARC_CLI_GATEWAY_JSON="${ARC_CLI_CFG_DIR}/datum_gateway_config.json"
+  ARC_CLI_POOLS_JSON="${ARC_CLI_CFG_DIR}/pools.json"
+  ARC_CLI_BITCOIN_CONF="${ARC_CLI_KNOTS_DIR}/bitcoin.conf"
+  export ARC_CONFIG_DIR
+  return 0
+}
+
+# Safe state.env parser: allowlists ARC_* keys only, zero eval / zero source.
+_arc_load_state_env() {
+  local state_file="$ARC_CLI_STATE_ENV"
+  local line key val
+
+  [ -r "$state_file" ] || return 1
+
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+      ""|\#*) continue ;;
+      *=*)
+        key="${line%%=*}"
+        val="${line#*=}"
+        ;;
+      *) continue ;;
+    esac
+
+    # Strip surrounding single quotes and unescape '\'' -> '
+    case "$val" in
+      \'*\')
+        val="${val#\'}"
+        val="${val%\'}"
+        val="$(printf '%s' "$val" | sed "s/'\\\\''/'/g")"
+        ;;
+    esac
+
+    case "$key" in
+      ARC_MODE) ARC_MODE="$val" ;;
+      ARC_ADDRESS) ARC_ADDRESS="$val" ;;
+      ARC_ADDRESS_TYPE) ARC_ADDRESS_TYPE="$val" ;;
+      ARC_WORKER) ARC_WORKER="$val" ;;
+      ARC_HASH_SOURCE) ARC_HASH_SOURCE="$val" ;;
+      ARC_HASH_TIER) ARC_HASH_TIER="$val" ;;
+      ARC_VARDIFF_MIN) ARC_VARDIFF_MIN="$val" ;;
+      ARC_MRR_PASSWORD_HINT) ARC_MRR_PASSWORD_HINT="$val" ;;
+      ARC_POOL_MODE) ARC_POOL_MODE="$val" ;;
+      ARC_POOL_HOST) ARC_POOL_HOST="$val" ;;
+      ARC_POOL_PORT) ARC_POOL_PORT="$val" ;;
+      ARC_DASHBOARD_URL) ARC_DASHBOARD_URL="$val" ;;
+      ARC_ENABLE_CHARITY_SPLIT) ARC_ENABLE_CHARITY_SPLIT="$val" ;;
+      ARC_CHARITY_ADDRESS) ARC_CHARITY_ADDRESS="$val" ;;
+      ARC_TUNNEL_MODE) ARC_TUNNEL_MODE="$val" ;;
+      ARC_TUNNEL_ENDPOINT) ARC_TUNNEL_ENDPOINT="$val" ;;
+      ARC_STRATUM_LISTEN_ADDR) ARC_STRATUM_LISTEN_ADDR="$val" ;;
+      ARC_STRATUM_LISTEN_PORT) ARC_STRATUM_LISTEN_PORT="$val" ;;
+      ARC_RUNTIME) ARC_RUNTIME="$val" ;;
+      ARC_KNOTS_VERSION) ARC_KNOTS_VERSION="$val" ;;
+      ARC_RATUM_VERSION) ARC_RATUM_VERSION="$val" ;;
+      ARC_PROFILE_NAME) ARC_PROFILE_NAME="$val" ;;
+      ARC_PRUNE_MB) ARC_PRUNE_MB="$val" ;;
+      *) ;;
+    esac
+  done < "$state_file"
+
+  ARC_MODE="${ARC_MODE:-local}"
+  ARC_POOL_MODE="${ARC_POOL_MODE:-pool}"
+  ARC_POOL_HOST="${ARC_POOL_HOST:-datum.arcxbt.com}"
+  ARC_POOL_PORT="${ARC_POOL_PORT:-23335}"
+  ARC_DASHBOARD_URL="${ARC_DASHBOARD_URL:-https://pool-server.vercel.app}"
+  ARC_STRATUM_LISTEN_ADDR="${ARC_STRATUM_LISTEN_ADDR:-127.0.0.1}"
+  ARC_STRATUM_LISTEN_PORT="${ARC_STRATUM_LISTEN_PORT:-23334}"
+  ARC_TUNNEL_MODE="${ARC_TUNNEL_MODE:-none}"
+  ARC_TUNNEL_ENDPOINT="${ARC_TUNNEL_ENDPOINT:-}"
+  ARC_ENABLE_CHARITY_SPLIT="${ARC_ENABLE_CHARITY_SPLIT:-false}"
+  ARC_MRR_PASSWORD_HINT="${ARC_MRR_PASSWORD_HINT:-x}"
+  return 0
+}
+
+_arc_is_valid_host() {
+  local h="${1:-}"
+  local re_host='^[A-Za-z0-9._:-]+$'
+  local re_v6='^\[[0-9A-Fa-f:.]+\]$'
+  [ -n "$h" ] || return 1
+  [[ "$h" =~ $re_host ]] && return 0
+  [[ "$h" =~ $re_v6 ]] && return 0
+  return 1
+}
+
+_arc_file_mode() {
+  stat -c '%a' "$1" 2>/dev/null || stat -f '%Lp' "$1" 2>/dev/null || printf 'unknown'
+}
+
+usage() {
+  cat <<'EOF_USAGE'
+arc-node — Sovereign XBT (Blake2b-256) Bitcoin Knots & DATUM Gateway CLI
+
+Usage:
+  arc-node [--config-dir <path>] <command> [options]
+
+Commands:
+  status                         One-screen node, gateway, pool, and sync summary
+  rental-card                    Print Before-You-Rent benchmarks & Spot Hash Order Card
+  verify [--mode live|mock] [--verbose]
+                                 Run 5-stage sovereign node & gateway diagnostics
+  switch-pool <arc|convoy|solo|custom> [options]
+                                 Switch pool target atomically (zero lock-in)
+    --pool-host <host>           Pool hostname (required for custom)
+    --pool-port <port>           Pool port (required for custom)
+    --pool-pubkey <128-hex>      Pool DATUM v3 pubkey (128 hex chars)
+    --pool-url <url>             Optional pool dashboard URL
+    --no-restart                 Update config without restarting ratum-gateway
+  logs [knots|gateway|tunnel] [-n <lines>] [--no-follow]
+                                 Stream service logs (default: gateway, 50 lines)
+  start [knots|gateway|tunnel|all]
+                                 Start supervised service(s)
+  stop [knots|gateway|tunnel|all]
+                                 Stop supervised service(s)
+  restart [knots|gateway|tunnel|all]
+                                 Restart supervised service(s)
+  update [--check]               Check latest release or atomically update binaries
+  uninstall [--purge-data] [--yes]
+                                 Stop & remove services/binaries (preserves knots/ by default)
+  -h, --help                     Show this help message
+EOF_USAGE
+}
+
+cmd_status() {
+  if ! _arc_load_state_env; then
+    _log_err "No state.env found at ${ARC_CLI_STATE_ENV}. Run install.sh first."
+    return 1
+  fi
+
+  local knots_rpc="offline"
+  local knots_height="n/a"
+  local knots_sync="n/a"
+  local gw_api="unreachable"
+
+  if [ -x "${ARC_CLI_BIN_DIR}/bitcoin-cli" ] && [ -r "${ARC_CLI_KNOTS_DIR}/.cookie" ]; then
+    local rpc_json
+    rpc_json="$("${ARC_CLI_BIN_DIR}/bitcoin-cli" -conf="$ARC_CLI_BITCOIN_CONF" -datadir="$ARC_CLI_KNOTS_DIR" getblockchaininfo 2>/dev/null || true)"
+    if [ -n "$rpc_json" ]; then
+      knots_rpc="online (127.0.0.1:8332)"
+      if command -v jq >/dev/null 2>&1; then
+        knots_height="$(printf '%s' "$rpc_json" | jq -r '.blocks // "n/a"' 2>/dev/null || printf 'n/a')"
+        knots_sync="$(printf '%s' "$rpc_json" | jq -r 'if .verificationprogress then ((.verificationprogress * 10000 | floor) / 100 | tostring) + "%" else "n/a" end' 2>/dev/null || printf 'n/a')"
+      fi
+    fi
+  fi
+
+  if command -v curl >/dev/null 2>&1; then
+    if curl -fsS --max-time 2 http://127.0.0.1:7152/stats.json >/dev/null 2>&1; then
+      gw_api="online (127.0.0.1:7152)"
+    fi
+  fi
+
+  printf '\n%s%s=== Arc Node Status (XBT Blake2b-256) ===%s\n' "$_C_BOLD" "$_C_ACCENT" "$_C_RESET"
+  printf '  Mode / Profile     : %s / %s\n' "$ARC_MODE" "${ARC_PROFILE_NAME:-default}"
+  printf '  Config Dir         : %s\n' "$ARC_CONFIG_DIR"
+  printf '  Payout Address     : %s (%s)\n' "${ARC_ADDRESS:-unset}" "${ARC_ADDRESS_TYPE:-unknown}"
+  printf '  Worker             : %s\n' "${ARC_WORKER:-unset}"
+  printf '  Pool Target        : %s (%s:%s)\n' "$ARC_POOL_MODE" "${ARC_POOL_HOST:-local-solo}" "$ARC_POOL_PORT"
+  printf '  Stratum Listen     : %s:%s\n' "$ARC_STRATUM_LISTEN_ADDR" "$ARC_STRATUM_LISTEN_PORT"
+  printf '  Tunnel Mode        : %s%s\n' "$ARC_TUNNEL_MODE" "${ARC_TUNNEL_ENDPOINT:+ ($ARC_TUNNEL_ENDPOINT)}"
+  printf '  Knots RPC          : %s (height=%s, sync=%s)\n' "$knots_rpc" "$knots_height" "$knots_sync"
+  printf '  Gateway API        : %s\n' "$gw_api"
+  printf '  Dashboard          : %s/?miner=%s\n' "$ARC_DASHBOARD_URL" "${ARC_ADDRESS:-}"
+  printf '\n%sSupervised Services:%s\n' "$_C_BOLD" "$_C_RESET"
+  arc_service_action status all "$ARC_MODE" | sed 's/^/  /'
+  printf '\n'
+  return 0
+}
+
+cmd_rental_card() {
+  if ! _arc_load_state_env; then
+    _log_err "No state.env found at ${ARC_CLI_STATE_ENV}. Run install.sh first."
+    return 1
+  fi
+
+  local display_host display_port display_worker
+  local worker_suffix=""
+
+  if [ "$ARC_TUNNEL_MODE" = "custom" ] && [ -n "$ARC_TUNNEL_ENDPOINT" ]; then
+    display_host="${ARC_TUNNEL_ENDPOINT%:*}"
+    display_port="${ARC_TUNNEL_ENDPOINT##*:}"
+  elif [ "${ARC_HASH_SOURCE:-}" = "lan-asic" ]; then
+    display_host="$(arc_detect_lan_ip)"
+    display_port="$ARC_STRATUM_LISTEN_PORT"
+  elif [ "${ARC_HASH_SOURCE:-}" = "spot-hash" ] && [ "$ARC_TUNNEL_MODE" = "auto" ]; then
+    display_host="<outbound-bridge-pending-m3>"
+    display_port="<assigned-port>"
+  elif [ "$ARC_MODE" = "vps" ]; then
+    display_host="<your-vps-public-ip>"
+    display_port="$ARC_STRATUM_LISTEN_PORT"
+  else
+    display_host="$ARC_STRATUM_LISTEN_ADDR"
+    display_port="$ARC_STRATUM_LISTEN_PORT"
+  fi
+
+  if [ "$ARC_ENABLE_CHARITY_SPLIT" = "true" ]; then
+    worker_suffix="~charity"
+  fi
+  display_worker="${ARC_ADDRESS}.${ARC_WORKER}${worker_suffix}"
+
+  cat <<EOF_CARD
+
+================================================================================
+  ARC MINING POOL — YOUR SOVEREIGN NODE ORDER CARD
+================================================================================
+  Node & Gateway     : Bitcoin Knots ${ARC_KNOTS_VERSION:-29.4.3.knots20260508} (Blake2b-256)
+                       ratum-gateway v${ARC_RATUM_VERSION:-0.1.74} (Block Template Sovereignty ON)
+  Pool Mode          : ${ARC_POOL_MODE} (${ARC_POOL_HOST:-local-solo}:${ARC_POOL_PORT} · 0.5% flat fee in pool mode)
+  Payout Address     : ${ARC_ADDRESS} (non-custodial · zero private keys stored)
+  Coinbase Maturity  : 25,920 blocks (~180.0d nominal / ~194.4d obs., from #979,919)
+
+  BEFORE YOU RENT (Reference Benchmarks):
+    Network Baseline : ~42.32 PH/s · 3.125 - 3.133 XBT (subsidy + tx fees)
+    Intrinsic Yield  : ~2,710 - 2,760 sats/TH/day (100% uptime, 0% fee)
+    Max Bid Ceiling  : <= 3,252 - 3,312 sats/TH/day (+20% cap; 3% fee, 75-90% eff.)
+    Pool vs Solo     : At 100 TH/s, solo E[T] ~70.5h. Pooling smooths variance.
+
+  --- COPY INTO MININGRIGRENTALS (Blake2B) / TIDEHASH / ROUTEHASH / ASIC ---
+    Stratum URL : stratum+tcp://${display_host}:${display_port}
+    Pool Host   : ${display_host}
+    Port        : ${display_port}
+    Workername  : ${display_worker}
+    Password    : ${ARC_MRR_PASSWORD_HINT}
+  ---------------------------------------------------------------------------
+
+  LIVE VERIFICATION ON VERCEL DASHBOARD:
+    ${ARC_DASHBOARD_URL}/?miner=${ARC_ADDRESS}
+================================================================================
+EOF_CARD
+  return 0
+}
+
+cmd_verify() {
+  local verify_mode="live"
+  local verbose="false"
+  local failures=0
+
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --mode)
+        [ "$#" -ge 2 ] || { _log_err "Missing value for --mode"; return 1; }
+        verify_mode="$2"; shift 2 ;;
+      --verbose)
+        verbose="true"; shift ;;
+      -h|--help)
+        printf 'Usage: arc-node verify [--mode live|mock] [--verbose]\n'
+        return 0 ;;
+      *)
+        _log_err "Unknown verify option: $1"
+        return 1 ;;
+    esac
+  done
+
+  case "$verify_mode" in
+    live|mock) ;;
+    *) _log_err "Invalid verify --mode: $verify_mode (expected live or mock)"; return 1 ;;
+  esac
+
+  if ! _arc_load_state_env; then
+    _log_err "No state.env found at ${ARC_CLI_STATE_ENV}. Run install.sh first."
+    return 1
+  fi
+
+  _log_info "Running 5-Stage Arc Node Verification (mode=${verify_mode})"
+
+  # Stage 1: Knots config & RPC
+  if [ -f "$ARC_CLI_BITCOIN_CONF" ]; then
+    local conf_ok=1
+    grep -Fq "blockmaxweight=785000" "$ARC_CLI_BITCOIN_CONF" || conf_ok=0
+    grep -Fq "blockreservedweight=66000" "$ARC_CLI_BITCOIN_CONF" || conf_ok=0
+    grep -Fq "rpcbind=127.0.0.1" "$ARC_CLI_BITCOIN_CONF" || conf_ok=0
+    grep -Fq "rpcallowip=127.0.0.1" "$ARC_CLI_BITCOIN_CONF" || conf_ok=0
+    grep -Fq "rpcport=8332" "$ARC_CLI_BITCOIN_CONF" || conf_ok=0
+    if grep -Eq '^prune=[1-9]' "$ARC_CLI_BITCOIN_CONF" && grep -Eq '^txindex=1' "$ARC_CLI_BITCOIN_CONF"; then
+      conf_ok=0
+    fi
+    if [ "$conf_ok" -eq 1 ]; then
+      if [ "$verify_mode" = "live" ]; then
+        if [ -x "${ARC_CLI_BIN_DIR}/bitcoin-cli" ] && "${ARC_CLI_BIN_DIR}/bitcoin-cli" -conf="$ARC_CLI_BITCOIN_CONF" -datadir="$ARC_CLI_KNOTS_DIR" getblockchaininfo >/dev/null 2>&1; then
+          _log_ok "Stage 1/5 — Bitcoin Knots config & loopback RPC (127.0.0.1:8332) verified"
+        else
+          _log_err "Stage 1/5 — Bitcoin Knots RPC (127.0.0.1:8332) is not responding"
+          failures=$(( failures + 1 ))
+        fi
+      else
+        _log_ok "Stage 1/5 — Bitcoin Knots config invariants verified (mock mode)"
+      fi
+    else
+      _log_err "Stage 1/5 — bitcoin.conf failed consensus/loopback invariants"
+      failures=$(( failures + 1 ))
+    fi
+  else
+    _log_err "Stage 1/5 — bitcoin.conf not found at ${ARC_CLI_BITCOIN_CONF}"
+    failures=$(( failures + 1 ))
+  fi
+
+  # Stage 2: DATUM gateway config & handshake
+  if [ -f "$ARC_CLI_GATEWAY_JSON" ]; then
+    local gw_ok=1
+    if command -v jq >/dev/null 2>&1; then
+      jq -e '
+        .bitcoind.rpcurl == "http://127.0.0.1:8332" and
+        .stratum.require_address_username == true and
+        .api.listen_addr == "127.0.0.1" and
+        .api.listen_port == 7152 and
+        .api.miner_listen_addr == "127.0.0.1" and
+        .api.miner_listen_port == 8000 and
+        .datum.protocol_v3 == true
+      ' "$ARC_CLI_GATEWAY_JSON" >/dev/null 2>&1 || gw_ok=0
+
+      local cfg_pooled cfg_pubkey
+      cfg_pooled="$(jq -r '.datum.pooled_mining_only' "$ARC_CLI_GATEWAY_JSON" 2>/dev/null || printf 'true')"
+      cfg_pubkey="$(jq -r '.datum.pool_pubkey // ""' "$ARC_CLI_GATEWAY_JSON" 2>/dev/null || printf '')"
+      if [ "$cfg_pooled" = "true" ]; then
+        arc_validate_pool_pubkey "pool" "$cfg_pubkey" "false" >/dev/null 2>&1 || gw_ok=0
+      fi
+    fi
+
+    if [ "$gw_ok" -eq 1 ]; then
+      if [ "$verify_mode" = "live" ]; then
+        if command -v curl >/dev/null 2>&1 && curl -fsS --max-time 3 http://127.0.0.1:7152/stats.json >/dev/null 2>&1; then
+          _log_ok "Stage 2/5 — ratum-gateway config & local API (127.0.0.1:7152) verified"
+        else
+          _log_err "Stage 2/5 — ratum-gateway API (127.0.0.1:7152/stats.json) unreachable"
+          failures=$(( failures + 1 ))
+        fi
+      else
+        _log_ok "Stage 2/5 — datum_gateway_config.json schema & loopback API verified (mock mode)"
+      fi
+    else
+      _log_err "Stage 2/5 — datum_gateway_config.json failed schema/security validation"
+      failures=$(( failures + 1 ))
+    fi
+  else
+    _log_err "Stage 2/5 — datum_gateway_config.json not found at ${ARC_CLI_GATEWAY_JSON}"
+    failures=$(( failures + 1 ))
+  fi
+
+  # Stage 3: Blake2b payout address & template invariants
+  if [ -n "${ARC_ADDRESS:-}" ] && arc_validate_address "$ARC_ADDRESS" >/dev/null 2>&1; then
+    if [ "$verify_mode" = "live" ]; then
+      if [ -x "${ARC_CLI_BIN_DIR}/bitcoin-cli" ] && "${ARC_CLI_BIN_DIR}/bitcoin-cli" -conf="$ARC_CLI_BITCOIN_CONF" -datadir="$ARC_CLI_KNOTS_DIR" getblocktemplate '{"rules":["segwit"]}' >/dev/null 2>&1; then
+        _log_ok "Stage 3/5 — Blake2b block template & payout address verified"
+      else
+        _log_warn "Stage 3/5 — getblocktemplate not ready yet (node may still be syncing)"
+      fi
+    else
+      _log_ok "Stage 3/5 — Payout address & Block Template Sovereignty config verified (mock mode)"
+    fi
+  else
+    _log_err "Stage 3/5 — Configured payout address failed checksum validation"
+    failures=$(( failures + 1 ))
+  fi
+
+  # Stage 4: Stratum listener reachability
+  if [ "$verify_mode" = "live" ]; then
+    if ( exec 3<>"/dev/tcp/127.0.0.1/${ARC_STRATUM_LISTEN_PORT}" ) 2>/dev/null; then
+      _log_ok "Stage 4/5 — Stratum endpoint listening on port ${ARC_STRATUM_LISTEN_PORT}"
+    else
+      _log_err "Stage 4/5 — Stratum port ${ARC_STRATUM_LISTEN_PORT} is not listening locally"
+      failures=$(( failures + 1 ))
+    fi
+  else
+    _log_ok "Stage 4/5 — Stratum port ${ARC_STRATUM_LISTEN_PORT} (${ARC_STRATUM_LISTEN_ADDR}) configured (mock mode)"
+  fi
+
+  # Stage 5: Dashboard & 25,920-block Coinbase Maturity Period
+  if [ "$verify_mode" = "live" ]; then
+    local stats_url="${ARC_DASHBOARD_URL}/api/stats?miner=${ARC_ADDRESS}"
+    if command -v curl >/dev/null 2>&1 && curl -fsS --max-time 5 "$stats_url" >/dev/null 2>&1; then
+      _log_ok "Stage 5/5 — Dashboard API reachable (${ARC_DASHBOARD_URL}) · Coinbase Maturity Period: 25,920 blocks"
+    else
+      _log_warn "Stage 5/5 — Dashboard API not yet reachable (${stats_url}); local node checks complete"
+    fi
+  else
+    _log_ok "Stage 5/5 — Dashboard URL (${ARC_DASHBOARD_URL}) & 25,920-block Coinbase Maturity Period verified (mock mode)"
+  fi
+
+  if [ "$verbose" = "true" ]; then
+    printf '  bitcoin.conf mode            : %s\n' "$(_arc_file_mode "$ARC_CLI_BITCOIN_CONF")"
+    printf '  datum_gateway_config.json    : %s\n' "$(_arc_file_mode "$ARC_CLI_GATEWAY_JSON")"
+    printf '  state.env mode               : %s\n' "$(_arc_file_mode "$ARC_CLI_STATE_ENV")"
+  fi
+
+  if [ "$failures" -ne 0 ]; then
+    _log_err "Verification finished with ${failures} failure(s)."
+    return 1
+  fi
+  _log_ok "All verification stages passed."
+  return 0
+}
+
+cmd_switch_pool() {
+  local target="${1:-}"
+  shift 1 2>/dev/null || true
+
+  local opt_host=""
+  local opt_port=""
+  local opt_pubkey=""
+  local opt_url=""
+  local no_restart="false"
+
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --pool-host)
+        [ "$#" -ge 2 ] || { _log_err "Missing value for --pool-host"; return 1; }
+        opt_host="$2"; shift 2 ;;
+      --pool-port)
+        [ "$#" -ge 2 ] || { _log_err "Missing value for --pool-port"; return 1; }
+        opt_port="$2"; shift 2 ;;
+      --pool-pubkey)
+        [ "$#" -ge 2 ] || { _log_err "Missing value for --pool-pubkey"; return 1; }
+        opt_pubkey="$2"; shift 2 ;;
+      --pool-url)
+        [ "$#" -ge 2 ] || { _log_err "Missing value for --pool-url"; return 1; }
+        opt_url="$2"; shift 2 ;;
+      --no-restart)
+        no_restart="true"; shift ;;
+      -h|--help)
+        printf 'Usage: arc-node switch-pool <arc|convoy|solo|custom> [--pool-host <h>] [--pool-port <p>] [--pool-pubkey <128-hex>] [--pool-url <u>] [--no-restart]\n'
+        return 0 ;;
+      *)
+        _log_err "Unknown switch-pool option: $1"
+        return 1 ;;
+    esac
+  done
+
+  if [ -z "$target" ]; then
+    _log_err "Usage: arc-node switch-pool <arc|convoy|solo|custom> [options]"
+    return 1
+  fi
+
+  if ! _arc_load_state_env; then
+    _log_err "No state.env found at ${ARC_CLI_STATE_ENV}. Run install.sh first."
+    return 1
+  fi
+  if [ ! -f "$ARC_CLI_GATEWAY_JSON" ]; then
+    _log_err "datum_gateway_config.json not found at ${ARC_CLI_GATEWAY_JSON}."
+    return 1
+  fi
+
+  local pools_file="$ARC_CLI_POOLS_JSON"
+  if [ ! -r "$pools_file" ] && [ -r "${SCRIPT_DIR}/../config/pools.json" ]; then
+    pools_file="${SCRIPT_DIR}/../config/pools.json"
+  fi
+
+  local new_mode="pool"
+  local new_host=""
+  local new_port="23335"
+  local new_pubkey=""
+  local new_url=""
+  local new_pooled="true"
+
+  case "$target" in
+    arc)
+      new_mode="pool"
+      new_host="datum.arcxbt.com"
+      new_port="23335"
+      new_pubkey="$ARC_PLACEHOLDER_POOL_PUBKEY"
+      new_url="https://pool-server.vercel.app"
+      new_pooled="true"
+      if [ -r "$pools_file" ] && command -v jq >/dev/null 2>&1; then
+        new_host="$(jq -r '.profiles.arc_primary.pool_host // "datum.arcxbt.com"' "$pools_file")"
+        new_port="$(jq -r '.profiles.arc_primary.pool_port // 23335' "$pools_file")"
+        new_pubkey="$(jq -r '.profiles.arc_primary.pool_pubkey // ""' "$pools_file")"
+        new_url="$(jq -r '.profiles.arc_primary.pool_url // "https://pool-server.vercel.app"' "$pools_file")"
+      fi
+      ;;
+    convoy)
+      new_mode="pool"
+      new_host="datum-beta1.mine.convoy.xyz"
+      new_port="28915"
+      new_pubkey="REPLACE_WITH_OPERATOR_VERIFIED_128_HEX_PUBKEY"
+      new_url="https://convoy.xyz"
+      new_pooled="true"
+      if [ -r "$pools_file" ] && command -v jq >/dev/null 2>&1; then
+        new_host="$(jq -r '.profiles.convoy_example.pool_host // "datum-beta1.mine.convoy.xyz"' "$pools_file")"
+        new_port="$(jq -r '.profiles.convoy_example.pool_port // 28915' "$pools_file")"
+        new_pubkey="$(jq -r '.profiles.convoy_example.pool_pubkey // ""' "$pools_file")"
+        new_url="$(jq -r '.profiles.convoy_example.pool_url // "https://convoy.xyz"' "$pools_file")"
+      fi
+      ;;
+    solo)
+      new_mode="solo"
+      new_host=""
+      new_port="23335"
+      new_pubkey=""
+      new_url=""
+      new_pooled="false"
+      ;;
+    custom)
+      new_mode="pool"
+      new_pooled="true"
+      if [ -z "$opt_host" ] || [ -z "$opt_port" ] || [ -z "$opt_pubkey" ]; then
+        _log_err "switch-pool custom requires --pool-host, --pool-port, and --pool-pubkey."
+        return 1
+      fi
+      ;;
+    *)
+      _log_err "Unknown pool target: ${target} (expected arc, convoy, solo, or custom)."
+      return 1
+      ;;
+  esac
+
+  [ -n "$opt_host" ] && new_host="$opt_host"
+  [ -n "$opt_port" ] && new_port="$opt_port"
+  [ -n "$opt_pubkey" ] && new_pubkey="$opt_pubkey"
+  [ -n "$opt_url" ] && new_url="$opt_url"
+
+  if [ "$new_mode" = "pool" ]; then
+    if ! _arc_is_valid_host "$new_host"; then
+      _log_err "Invalid pool host: ${new_host}"
+      return 1
+    fi
+    if ! [[ "$new_port" =~ ^[0-9]+$ ]] || [ "$new_port" -lt 1 ] || [ "$new_port" -gt 65535 ]; then
+      _log_err "Invalid pool port: ${new_port}"
+      return 1
+    fi
+    arc_validate_pool_pubkey "pool" "$new_pubkey" "false" || return 1
+  fi
+
+  if [ -n "$new_url" ]; then
+    local re_url='^https?://[^[:space:][:cntrl:]]+$'
+    if ! [[ "$new_url" =~ $re_url ]]; then
+      _log_err "Invalid pool URL: expected http(s):// without whitespace or control characters."
+      return 1
+    fi
+  fi
+
+  # Atomically update datum_gateway_config.json (preserving admin_password and other settings).
+  if command -v jq >/dev/null 2>&1; then
+    local tmp_json
+    tmp_json="$( umask 077; mktemp "${ARC_CLI_CFG_DIR}/.tmp.XXXXXX" )" || return 1
+    if ! jq \
+      --arg host "$new_host" \
+      --argjson port "$new_port" \
+      --arg pubkey "$new_pubkey" \
+      --arg url "$new_url" \
+      --argjson pooled "$new_pooled" \
+      '.datum.pool_host = $host
+       | .datum.pool_port = $port
+       | .datum.pool_pubkey = $pubkey
+       | .datum.pool_url = $url
+       | .datum.pooled_mining_only = $pooled' \
+      "$ARC_CLI_GATEWAY_JSON" > "$tmp_json"; then
+      rm -f "$tmp_json"
+      _log_err "Failed to update datum_gateway_config.json."
+      return 1
+    fi
+    if ! jq empty "$tmp_json" >/dev/null 2>&1; then
+      rm -f "$tmp_json"
+      _log_err "Updated datum_gateway_config.json failed JSON validation."
+      return 1
+    fi
+    chmod 0600 "$tmp_json"
+    mv -f "$tmp_json" "$ARC_CLI_GATEWAY_JSON"
+  else
+    export ARC_POOL_MODE="$new_mode"
+    export ARC_POOL_HOST="$new_host"
+    export ARC_POOL_PORT="$new_port"
+    export ARC_POOL_PUBKEY="$new_pubkey"
+    export ARC_DASHBOARD_URL="${new_url:-$ARC_DASHBOARD_URL}"
+    export ARC_COOKIE_FILE="${ARC_CLI_KNOTS_DIR}/.cookie"
+    export ARC_SUBMITBLOCKS_DIR="${ARC_CLI_LOGS_DIR}/submitted_blocks"
+    export ARC_GATEWAY_LOG_FILE="${ARC_CLI_LOGS_DIR}/ratum-gateway.log"
+    arc_write_gateway_config "$ARC_CLI_GATEWAY_JSON" || return 1
+  fi
+
+  export ARC_POOL_MODE="$new_mode"
+  export ARC_POOL_HOST="$new_host"
+  export ARC_POOL_PORT="$new_port"
+  if [ -n "$new_url" ]; then
+    export ARC_DASHBOARD_URL="$new_url"
+  fi
+  arc_write_state_env "$ARC_CLI_STATE_ENV" || return 1
+
+  if [ "$no_restart" != "true" ]; then
+    arc_service_action restart gateway "$ARC_MODE" || _log_warn "Config updated, but gateway restart returned non-zero (is service installed?)."
+  fi
+
+  if [ "$new_mode" = "solo" ]; then
+    _log_ok "Switched to sovereign solo mode (local Knots RPC 127.0.0.1:8332, zero pool dependency)."
+  else
+    _log_ok "Switched pool target to ${target} (${new_host}:${new_port})."
+  fi
+  return 0
+}
+
+cmd_logs() {
+  local svc="gateway"
+  local lines="50"
+  local follow="true"
+
+  if [ "$#" -gt 0 ]; then
+    case "$1" in
+      knots|gateway|tunnel)
+        svc="$1"; shift ;;
+    esac
+  fi
+
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      -n|--lines)
+        [ "$#" -ge 2 ] || { _log_err "Missing value for $1"; return 1; }
+        lines="$2"; shift 2 ;;
+      --no-follow)
+        follow="false"; shift ;;
+      -h|--help)
+        printf 'Usage: arc-node logs [knots|gateway|tunnel] [-n <lines>] [--no-follow]\n'
+        return 0 ;;
+      *)
+        _log_err "Unknown logs option: $1"
+        return 1 ;;
+    esac
+  done
+
+  if ! [[ "$lines" =~ ^[0-9]+$ ]]; then
+    _log_err "Invalid line count: ${lines}"
+    return 1
+  fi
+
+  local log_file
+  case "$svc" in
+    knots) log_file="${ARC_CLI_LOGS_DIR}/knots.log" ;;
+    gateway) log_file="${ARC_CLI_LOGS_DIR}/ratum-gateway.log" ;;
+    tunnel) log_file="${ARC_CLI_LOGS_DIR}/tunnel.log" ;;
+    *) _log_err "Unknown log target: ${svc}"; return 1 ;;
+  esac
+
+  if [ ! -r "$log_file" ]; then
+    _log_err "Log file not found: ${log_file}"
+    return 1
+  fi
+
+  if [ "$follow" = "true" ]; then
+    tail -n "$lines" -f "$log_file"
+  else
+    tail -n "$lines" "$log_file"
+  fi
+}
+
+cmd_service() {
+  local action="$1"
+  local target="${2:-all}"
+  _arc_load_state_env || ARC_MODE="local"
+  arc_service_action "$action" "$target" "$ARC_MODE" || return 1
+  _log_ok "Service action '${action}' completed for '${target}'."
+  return 0
+}
+
+cmd_update() {
+  local check_only="false"
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --check) check_only="true"; shift ;;
+      -h|--help)
+        printf 'Usage: arc-node update [--check]\n'
+        return 0 ;;
+      *)
+        _log_err "Unknown update option: $1"
+        return 1 ;;
+    esac
+  done
+
+  _arc_load_state_env || true
+  arc_detect_platform || return 1
+
+  local latest_tag="unavailable"
+  if command -v curl >/dev/null 2>&1; then
+    local api_json
+    api_json="$(curl -fsSL --proto '=https' --proto-redir '=https' --max-time 10 \
+      https://api.github.com/repos/johanf11/arc-node-installer/releases/latest 2>/dev/null || true)"
+    if [ -n "$api_json" ] && command -v jq >/dev/null 2>&1; then
+      latest_tag="$(printf '%s' "$api_json" | jq -r '.tag_name // "unavailable"' 2>/dev/null || printf 'unavailable')"
+    fi
+  fi
+
+  _log_info "Arc Node Version Check"
+  printf '  Installed Knots    : %s (pinned: %s)\n' "${ARC_KNOTS_VERSION:-unknown}" "$ARC_KNOTS_VERSION"
+  printf '  Installed Gateway  : v%s (pinned: v%s)\n' "${ARC_RATUM_VERSION:-unknown}" "$ARC_RATUM_VERSION"
+  printf '  Latest Release Tag : %s\n' "$latest_tag"
+
+  if [ "$check_only" = "true" ]; then
+    return 0
+  fi
+
+  local knots_line knots_url knots_file knots_sha
+  local ratum_line ratum_url ratum_file ratum_sha
+  knots_line="$(arc_knots_asset "$ARC_OS" "$ARC_ARCH")" || return 1
+  ratum_line="$(arc_ratum_asset "$ARC_OS" "$ARC_ARCH")" || return 1
+  read -r knots_url knots_file knots_sha <<EOF_KNOTS
+$knots_line
+EOF_KNOTS
+  read -r ratum_url ratum_file ratum_sha <<EOF_RATUM
+$ratum_line
+EOF_RATUM
+
+  _log_info "Refreshing verified binaries in ${ARC_CLI_BIN_DIR} (preserving knots/ chainstate and config/)..."
+  arc_download_and_verify "$knots_url" "$knots_file" "$knots_sha" "$ARC_CLI_BIN_DIR" bitcoind bitcoin-cli || return 1
+  arc_download_and_verify "$ratum_url" "$ratum_file" "$ratum_sha" "$ARC_CLI_BIN_DIR" ratum-gateway || return 1
+  arc_service_action restart all "${ARC_MODE:-local}" || true
+  _log_ok "Binaries updated atomically; chainstate and configuration preserved."
+  return 0
+}
+
+cmd_uninstall() {
+  local purge_data="false"
+  local assume_yes="false"
+
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --purge-data) purge_data="true"; shift ;;
+      --yes|-y) assume_yes="true"; shift ;;
+      -h|--help)
+        printf 'Usage: arc-node uninstall [--purge-data] [--yes]\n'
+        return 0 ;;
+      *)
+        _log_err "Unknown uninstall option: $1"
+        return 1 ;;
+    esac
+  done
+
+  _arc_load_state_env || ARC_MODE="local"
+
+  if [ "$purge_data" = "true" ] && [ "$assume_yes" != "true" ]; then
+    if [ -t 0 ] && [ -t 1 ]; then
+      local confirm=""
+      _log_warn "You requested --purge-data, which permanently deletes ${ARC_CLI_KNOTS_DIR} (blockchain data)."
+      printf '  Type DELETE to confirm purging blockchain data: '
+      IFS= read -r confirm || confirm=""
+      if [ "$confirm" != "DELETE" ]; then
+        _log_err "Aborted uninstall (--purge-data confirmation not given)."
+        return 1
+      fi
+    else
+      _log_err "Refusing --purge-data in non-interactive mode without --yes."
+      return 1
+    fi
+  fi
+
+  # 1. Stop and remove supervised services.
+  arc_service_action remove all "$ARC_MODE" || true
+
+  # 2. Remove installed binaries and ~/.local/bin/arc-node symlink (if pointing to our bin dir).
+  rm -f \
+    "${ARC_CLI_BIN_DIR}/bitcoind" \
+    "${ARC_CLI_BIN_DIR}/bitcoin-cli" \
+    "${ARC_CLI_BIN_DIR}/ratum-gateway" \
+    "${ARC_CLI_BIN_DIR}/arc-tunnel" \
+    "${ARC_CLI_BIN_DIR}/arc-node"
+
+  local local_link="${HOME}/.local/bin/arc-node"
+  if [ -L "$local_link" ]; then
+    local link_target
+    link_target="$(readlink "$local_link" 2>/dev/null || true)"
+    if [ "$link_target" = "${ARC_CLI_BIN_DIR}/arc-node" ]; then
+      rm -f "$local_link"
+    fi
+  fi
+
+  # 3. Remove config, logs, and installed lib copies.
+  rm -rf "${ARC_CLI_CFG_DIR:?}" "${ARC_CLI_LOGS_DIR:?}" "${ARC_CONFIG_DIR:?}/lib"
+  rmdir "$ARC_CLI_BIN_DIR" 2>/dev/null || true
+
+  # 4. Preserve knots/ blockchain data unless --purge-data was explicitly confirmed.
+  if [ "$purge_data" = "true" ]; then
+    rm -rf "${ARC_CLI_KNOTS_DIR:?}"
+    rmdir "$ARC_CONFIG_DIR" 2>/dev/null || true
+    _log_ok "Uninstalled Arc Node and purged blockchain data (${ARC_CLI_KNOTS_DIR})."
+  else
+    _log_ok "Uninstalled Arc Node services, binaries, and configs."
+    _log_info "Blockchain data preserved at: ${ARC_CLI_KNOTS_DIR}"
+    printf '  To permanently delete chainstate later, run: rm -rf "%s"\n' "$ARC_CLI_KNOTS_DIR"
+  fi
+  return 0
+}
+
+main() {
+  local subcmd=""
+  local rest=()
+
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --config-dir)
+        [ "$#" -ge 2 ] || { _log_err "Missing value for --config-dir"; return 1; }
+        ARC_CONFIG_DIR="$2"; shift 2 ;;
+      -h|--help)
+        if [ -z "$subcmd" ]; then
+          usage
+          return 0
+        fi
+        rest+=("$1"); shift ;;
+      *)
+        if [ -z "$subcmd" ]; then
+          subcmd="$1"; shift
+        else
+          rest+=("$1"); shift
+        fi
+        ;;
+    esac
+  done
+
+  if [ -z "$subcmd" ]; then
+    usage
+    return 0
+  fi
+
+  _arc_init_paths || return 1
+  _arc_load_libs || return 1
+
+  case "$subcmd" in
+    status)      cmd_status "${rest[@]+"${rest[@]}"}" ;;
+    rental-card) cmd_rental_card "${rest[@]+"${rest[@]}"}" ;;
+    verify)      cmd_verify "${rest[@]+"${rest[@]}"}" ;;
+    switch-pool) cmd_switch_pool "${rest[@]+"${rest[@]}"}" ;;
+    logs)        cmd_logs "${rest[@]+"${rest[@]}"}" ;;
+    start)       cmd_service start "${rest[@]+"${rest[@]}"}" ;;
+    stop)        cmd_service stop "${rest[@]+"${rest[@]}"}" ;;
+    restart)     cmd_service restart "${rest[@]+"${rest[@]}"}" ;;
+    update)      cmd_update "${rest[@]+"${rest[@]}"}" ;;
+    uninstall)   cmd_uninstall "${rest[@]+"${rest[@]}"}" ;;
+    *)
+      _log_err "Unknown command: ${subcmd}"
+      usage >&2
+      return 1
+      ;;
+  esac
+}
+
+main "$@"

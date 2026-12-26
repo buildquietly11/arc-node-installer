@@ -16,6 +16,8 @@ SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)"
 . "${SCRIPT_DIR}/lib/checksums.sh"
 # shellcheck source=lib/config_gen.sh
 . "${SCRIPT_DIR}/lib/config_gen.sh"
+# shellcheck source=lib/service.sh
+. "${SCRIPT_DIR}/lib/service.sh"
 # --- END LIB SOURCES ---
 
 # ANSI helpers — cleanly degrade when NO_COLOR=1 or stdout is non-interactive.
@@ -732,16 +734,67 @@ EOF_RATUM
     fi
   fi
 
+  # Install arc-node CLI and its shell libraries atomically.
+  if [ -r "${SCRIPT_DIR}/bin/arc-node" ]; then
+    local cli_tmp lib_install_dir lib_file lib_tmp
+    cli_tmp="$( umask 077; mktemp "${bin_dir}/.tmp.XXXXXX" )" || return 1
+    cp "${SCRIPT_DIR}/bin/arc-node" "$cli_tmp" || { rm -f "$cli_tmp"; return 1; }
+    chmod 0755 "$cli_tmp" || { rm -f "$cli_tmp"; return 1; }
+    mv -f "$cli_tmp" "${bin_dir}/arc-node" || { rm -f "$cli_tmp"; return 1; }
+
+    if [ "$mode" = "vps" ] && [ "$custom_config_dir" != "true" ]; then
+      lib_install_dir="/usr/local/lib/arcxbt"
+      mkdir -p "$lib_install_dir" || return 1
+      chmod 0755 "$lib_install_dir" || return 1
+    else
+      lib_install_dir="${config_dir}/lib"
+      ( umask 077; mkdir -p "$lib_install_dir" ) || return 1
+      chmod 0700 "$lib_install_dir" || return 1
+    fi
+
+    for lib_file in "${SCRIPT_DIR}/lib/"*.sh; do
+      [ -r "$lib_file" ] || continue
+      lib_tmp="$( umask 077; mktemp "${lib_install_dir}/.tmp.XXXXXX" )" || return 1
+      cp "$lib_file" "$lib_tmp" || { rm -f "$lib_tmp"; return 1; }
+      if [ "$mode" = "vps" ] && [ "$custom_config_dir" != "true" ]; then
+        chmod 0644 "$lib_tmp" || { rm -f "$lib_tmp"; return 1; }
+      else
+        chmod 0600 "$lib_tmp" || { rm -f "$lib_tmp"; return 1; }
+      fi
+      mv -f "$lib_tmp" "${lib_install_dir}/$(basename "$lib_file")" || { rm -f "$lib_tmp"; return 1; }
+    done
+
+    if [ "$mode" = "local" ] && [ "${ARC_SKIP_LOCAL_SYMLINK:-0}" != "1" ]; then
+      if mkdir -p "${HOME}/.local/bin" 2>/dev/null; then
+        ln -sf "${bin_dir}/arc-node" "${HOME}/.local/bin/arc-node" 2>/dev/null || true
+      fi
+    fi
+    _log_ok "Installed arc-node CLI in ${bin_dir}/arc-node"
+  fi
+
   _print_economics_and_card
 
-  if [ "$no_launch" = "true" ]; then
+  if [ "$no_launch" = "true" ] || [ "$runtime" = "docker" ]; then
     _log_ok "Installation complete (--no-launch set; services not started)."
+    printf '\nManual launch commands:\n'
+    printf '  %s/bitcoind -conf=%s/bitcoin.conf -datadir=%s\n' "$bin_dir" "$knots_dir" "$knots_dir"
+    printf '  %s/ratum-gateway -c %s/datum_gateway_config.json\n\n' "$bin_dir" "$gateway_cfg_dir"
   else
-    _log_ok "M1 configuration complete. Automated launchd/systemd supervision arrives in Milestone M2."
+    local enable_tunnel_svc="false"
+    if [ "$tunnel_mode" = "auto" ] && [ -x "${bin_dir}/arc-tunnel" ]; then
+      enable_tunnel_svc="true"
+    fi
+    arc_install_services "$mode" "$config_dir" "$enable_tunnel_svc" || return 1
+    if [ "$mode" = "local" ] && [ "${ARC_SKIP_SHELL_PATH:-0}" != "1" ]; then
+      arc_configure_shell_path "$bin_dir" || _log_warn "Could not update shell PATH rc files automatically."
+    fi
+    _log_ok "Supervised services installed and started."
+    printf '\nDay-2 management commands:\n'
+    printf '  arc-node status\n'
+    printf '  arc-node verify --mode live\n'
+    printf '  arc-node rental-card\n'
+    printf '  arc-node logs gateway\n\n'
   fi
-  printf '\nManual launch commands:\n'
-  printf '  %s/bitcoind -conf=%s/bitcoin.conf -datadir=%s\n' "$bin_dir" "$knots_dir" "$knots_dir"
-  printf '  %s/ratum-gateway -c %s/datum_gateway_config.json\n\n' "$bin_dir" "$gateway_cfg_dir"
   return 0
 }
 
