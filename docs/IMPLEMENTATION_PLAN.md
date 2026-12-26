@@ -17,13 +17,13 @@ This plan turns [`DESIGN_AND_ARCHITECTURE.md`](DESIGN_AND_ARCHITECTURE.md) into 
 
 | Milestone | Scope | Key Deliverables | Exit Gate |
 | :--- | :--- | :--- | :--- |
-| **M0 · Repository Foundation** *(Done in this phase)* | Create standalone public MIT repo `johanf11/arc-node-installer` with canonical docs, configs, and agent rules | `docs/DESIGN_AND_ARCHITECTURE.md`, `docs/IMPLEMENTATION_PLAN.md`, `AGENTS.md`, `README.md`, `LICENSE`, `THIRD_PARTY_NOTICES.md`, `SECURITY.md`, `config/pools.json`, `config/datum_gateway_config.example.json` | Public repo live on `main`; `jq` validates JSON configs; docs aligned on all 8 ADRs |
+| **M0 · Repository Foundation** *(Done in this phase)* | Create standalone public MIT repo `johanf11/arc-node-installer` with canonical docs, configs, and agent rules | `docs/DESIGN_AND_ARCHITECTURE.md`, `docs/IMPLEMENTATION_PLAN.md`, `AGENTS.md`, `README.md`, `LICENSE`, `THIRD_PARTY_NOTICES.md`, `SECURITY.md`, `config/pools.json`, `config/datum_gateway_config.example.json` | Public repo live on `main`; `jq` validates JSON configs; docs aligned on all resolved ADRs (`ADR-001`–`ADR-010`) |
 | **M1 · Core Installer & Libraries** | Build Bash 3.2+-compatible modular installer and unit tests | `lib/address.sh`, `lib/hardware.sh`, `lib/checksums.sh`, `lib/config_gen.sh`, `install.sh`, `tests/install.bats`, `tests/verify_config.sh` | `shellcheck -S warning` clean; `bats` passes on Ubuntu & macOS; generated JSON accepted by `ratum-gateway v0.1.74` |
 | **M2 · `arc-node` CLI & Supervision** | Build service managers and day-2 user commands | `lib/service.sh`, `bin/arc-node` (`status`, `rental-card`, `verify`, `watch`, `switch-pool`, `logs`, `start`/`stop`/`restart`, `update`, `uninstall`), `AI-SETUP-PROMPT.md`, `docs/SPOT_HASH_GUIDE.md` | G1, G2, G3, G6 passing in clean-room macOS & Linux VMs |
-| **M3 · Spot-Hash Tunnel, Vercel Loop & Paired GUI Heartbeat** | Wire 3-tier NAT reachability, live share check, and outbound status push (`ADR-009`) | `lib/tunnel.sh` (outbound L4 TCP bridge + external port probe), `lib/status_push.sh` (zero-secret 15s heartbeat + `ARC-XXXX` pairing code + `--no-telemetry` / `--no-browser`), `arc-node watch` & `arc-node link [--open]`, Before-You-Rent benchmark card | G4 & G5 mock E2E passing; external TCP reachability & zero-secret payload allowlist verified |
+| **M3 · Spot-Hash Tunnel, Vercel Loop, Paired GUI Heartbeat & `--json` Status** | Wire 3-tier NAT reachability, live share check, outbound status push (`ADR-009`), and shared GUI JSON contract (`ADR-010`) | `lib/tunnel.sh` (outbound L4 TCP bridge + external port probe), `lib/status_push.sh` (zero-secret 15s heartbeat + `ARC-XXXX` pairing code + `--no-telemetry` / `--no-browser`), `arc-node status --json` (`schema_version: 1`, `ADR-010`), `arc-node watch` & `arc-node link [--open]`, Before-You-Rent benchmark card | G4 & G5 mock E2E passing; external TCP reachability & `jq` schema/zero-secret allowlist verified (including under `--no-telemetry`) |
 | **M4 · Bundler, CI/CD & Signed Releases** | Single-file release asset pipeline & verification hashes | `scripts/bundle.sh` (inlines `lib/*.sh` into single `dist/install.sh`), `.github/workflows/ci.yml` (`shellcheck` + `bats` matrix), `.github/workflows/release.yml` (`BLAKE2BSUMS`, `BLAKE2BSUMS.asc`, `checksums.json` with `blake2b_256` primary + secondary `SHA256SUMS`/`sha256` fallback for stock macOS) | Tagged `v1.0.0` release live with single-command `curl` URL verified |
 | **M5 · Cross-Repo Sync, Vercel `/my-node` GUI & 100 TH/s PoC** | Connect `Arc_Mining_MVP` (Vercel) & `arcxbt.ai.studio`, ship Paired 4-Light Web GUI, run real mainnet test | Real AWS `ratum-prime` pubkey pinned in `config/pools.json`; `Arc_Mining_MVP` adds `/my-node?code=ARC-XXXX` 4-light novice GUI + `/api/node-status` (24h TTL), migrates to `bc1q`/`bc1p`/`1`/`3` + `ratum-prime` `/stats.json` adapter; `arcxbt.ai.studio` switches to `arc-node-installer` release; 10–100 TH/s MRR `Blake2B` PoC with optional `0.5%` `~charity` split | Live shares & all 4 green lights confirmed on `https://pool-server.vercel.app/my-node?code=ARC-XXXX` in `< 60s`; maturity countdown asserted `height + 25920` |
-| **M6 · Phase 2 Native Desktop App & OS Packaging** | Zero-terminal **Tauri** desktop GUI + native Mac, Windows PC & Linux installers | `docs/PHASE2_NATIVE_ROADMAP.md`, lightweight **Tauri** desktop app (signed M4 Mac `.dmg` + Windows `.msi` reusing the 4-light UI + `arc-node` core), Windows `install.ps1`, macOS Homebrew tap, Linux `.deb`/`.rpm`/AppImage, StartOS `.s9pk` & Umbrel packages | Native zero-terminal installs pass G1–G6 without WSL2 or Gatekeeper prompts |
+| **M6 · Phase 2 Open-Source Community GUI, Native OS Packaging & Commercial Cloud** | Public MIT **Tauri** Community GUI + native Mac, Windows PC & Linux installers + Proprietary ArcXBT Cloud/Pro layer (`ADR-010`) | `docs/PHASE2_NATIVE_ROADMAP.md`; **Public MIT Community GUI (`johanf11/arc-node-gui`)** Tauri desktop app (`.dmg` / `.msi` / AppImage + local `127.0.0.1:7153` UI consuming `arc-node status --json` with zero accounts/lock-in); Windows `install.ps1`, macOS Homebrew tap, Linux `.deb`/`.rpm`/AppImage, StartOS `.s9pk` & Umbrel packages; **Proprietary ArcXBT Commercial Cloud/Pro layer** (private: Single-Tenant Cloud Instances, Arc Hash Index, managed relay, fleet alerts) | Native zero-terminal installs pass G1–G6 without WSL2 or Gatekeeper prompts; clean MIT / AGPL-3.0 / Proprietary boundary verified |
 
 ---
 
@@ -74,17 +74,17 @@ Every library file under `lib/` MUST be `#!/usr/bin/env bash` compatible with **
   - `arc_probe_stratum_local <host> <port>` — Lightweight Python/nc JSON-RPC `mining.subscribe` check returning `0` when gateway responds (guarding `python3` behind `xcode-select -p` on macOS or preferring `nc`).
   - `arc_probe_tcp_external <host> <port>` — Checks reachability via pool probe endpoint (or direct connect fallback) before printing the Spot Hash Order Card.
 
-### 2.6b `lib/status_push.sh` (`ADR-009` Paired Vercel Status Heartbeat)
+### 2.6b `lib/status_push.sh` (`ADR-009` Paired Vercel Status Heartbeat & `ADR-010` Shared JSON Contract)
 - **Exports** *(Bash 3.2.57+ safe, pure-`awk` JSON escaping via `_arc_json_escape`, zero `python3` dependency)*:
   - `arc_gen_pair_code` — Generates a human-friendly unambiguous pairing code matching `^ARC-[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{4}$` (uses `openssl rand` or `/dev/urandom`; never `$RANDOM`).
   - `arc_gen_status_token` — Generates a 24-byte (48-hex) ephemeral bearer token stored `0600` in `state.env` as `ARC_NODE_STATUS_TOKEN`.
-  - `arc_build_status_payload` — Builds strict allowlist JSON for `POST <dashboard_url>/api/node-status` matching `docs/DESIGN_AND_ARCHITECTURE.md` §4.4 (`pair_code`, public `miner_address`, `worker_name`, `node`, `gateway`, `stratum`, `error_code`, `updated_at`). Must NEVER include `.cookie`, `api.admin_password`, `bitcoin.conf`, local filesystem paths, wallet balances, private keys, or unconsented LAN IPs.
+  - `arc_build_status_payload` — Builds the canonical `schema_version: 1` strict allowlist JSON (`docs/DESIGN_AND_ARCHITECTURE.md` §4.4–§4.5) shared by **both** `arc_push_node_status` (`POST <dashboard_url>/api/node-status`) and `arc-node status --json` (`pair_code`, `telemetry_enabled`, public `miner_address`, `address_type`, `worker_name`, `node`, `gateway`, `stratum`, `services`, `error_code`, `updated_at`). Sets `pair_code: null` and `telemetry_enabled: false` when `--no-telemetry` or unpaired. Must NEVER include `.cookie`, `api.admin_password`, `bitcoin.conf`, local filesystem paths, wallet balances, private keys, or unconsented LAN IPs.
   - `arc_push_node_status [dashboard_url]` — Returns `0` immediately (no network call) if `ARC_TELEMETRY_DISABLED=true` (`--no-telemetry`). Otherwise sends payload with `curl --proto '=https' --proto-redir '=https' -fsS --connect-timeout 3 --max-time 5` and `Authorization: Bearer <ARC_NODE_STATUS_TOKEN>` (read via stdin/config FD so token is never echoed on stdout/stderr; non-fatal warning on offline/4xx/5xx).
   - `arc_open_dashboard_url <pair_code> [dashboard_url]` — Prints `https://pool-server.vercel.app/my-node?code=<pair_code>` and invokes `open` (macOS) or `xdg-open` (Linux) ONLY when interactive and `--no-browser` / `--dry-run` / `--non-interactive` are not set.
 
 ### 2.7 `install.sh`, `bin/arc-node`, and `scripts/bundle.sh`
 - `install.sh`: Parses CLI flags (including `--no-telemetry` and `--no-browser`) or runs 5-step interactive wizard, invokes `lib/*.sh`, installs `bin/arc-node`, runs Stages 1–3 pre-spend flight check, prints the Paired Vercel GUI link (`ARC-XXXX`) + Spot Hash Order Card + Before-You-Rent guardrails, optionally opens the browser, and offers `arc-node watch`.
-- `bin/arc-node`: Standalone installed CLI exposing `status`, `link [--open]`, `rental-card`, `verify`, `watch`, `switch-pool`, `logs`, `start`, `stop`, `restart`, `update`, and `uninstall [--purge-data]`.
+- `bin/arc-node`: Standalone installed CLI exposing `status [--json]`, `link [--open]`, `rental-card`, `verify`, `watch`, `switch-pool`, `logs`, `start`, `stop`, `restart`, `update`, and `uninstall [--purge-data]`.
 - `scripts/bundle.sh`: Deterministically concatenates `lib/*.sh` and `install.sh` (stripping duplicate headers/source lines) into `dist/install.sh` + writes **`dist/BLAKE2BSUMS` (`b2sum -l 256` primary)**, secondary `dist/SHA256SUMS` (for stock macOS fallback lacking `b2sum`), and `dist/checksums.json` (`blake2b_256` primary, `sha256` secondary fallback) for GitHub Releases, `arcxbt.ai.studio`, and Vercel consumption.
 
 ---
@@ -119,28 +119,28 @@ Keep the planning conversation separate from execution by starting **one fresh c
 | :--- | :--- | :--- | :--- |
 | **Sprint 1** | **M1** | `lib/address.sh`, `lib/hardware.sh`, `lib/checksums.sh`, `lib/config_gen.sh`, `install.sh`, `tests/install.bats`, `tests/verify_config.sh` (M4 Mac Bash 3.2+ ready) | `shellcheck -S warning`, `bats`, `jq`, M4 Mac `--dry-run` + binary checksum smoke test |
 | **Sprint 2** | **M2** | `lib/service.sh`, `bin/arc-node`, `AI-SETUP-PROMPT.md`, `docs/SPOT_HASH_GUIDE.md` (`launchd` Background/LowPriorityIO + `zsh` PATH + `systemd`) | G1, G2, G3, G6 on M4 Mac & Linux |
-| **Sprint 3** | **M3** | `lib/tunnel.sh`, `lib/status_push.sh` (`ADR-009`), `arc-node watch`, `arc-node link [--open]`, `--no-telemetry` / `--no-browser`, Before-You-Rent card | G4 & G5 mock E2E + external TCP probe + zero-secret heartbeat test |
+| **Sprint 3** | **M3** | `lib/tunnel.sh`, `lib/status_push.sh` (`ADR-009`), `arc-node status --json` (`ADR-010`), `arc-node watch`, `arc-node link [--open]`, `--no-telemetry` / `--no-browser`, Before-You-Rent card | G4 & G5 mock E2E + external TCP probe + zero-secret heartbeat & `jq` schema test |
 | **Sprint 4** | **M4** | `scripts/bundle.sh`, `.github/workflows/ci.yml` (`ubuntu-latest` + `macos-latest`), `.github/workflows/release.yml`, tag `v1.0.0` | Bundled `dist/install.sh` + **`BLAKE2BSUMS`** (+ secondary `SHA256SUMS`) + CI green |
 | **Sprint 5** | **M5** | Cross-repo sync (`johanf11/Arc_Mining_MVP` Vercel **`/my-node?code=ARC-XXXX` 4-light GUI + `/api/node-status`** + `arcxbt.ai.studio`), real AWS `ratum-prime` pubkey, `100 TH/s` MRR `Blake2B` PoC | All 4 green lights + live share confirmation `< 60s` + `height + 25920` maturity check |
 
-### Sprint 3 Kickoff Prompt (M3 — Spot-Hash NAT Bridge, `arc-node watch` & Paired Vercel Status GUI Heartbeat)
+### Sprint 3 Kickoff Prompt (M3 — Spot-Hash NAT Bridge, `arc-node watch`, Paired Vercel Status GUI Heartbeat & `status --json`)
 
 Paste this into a **New Conversation** to start Sprint 3 cleanly:
 
 ```markdown
-Sprint 3 Build Session — Implement Milestone M3 of `johanf11/arc-node-installer` (including `ADR-009` Paired Vercel Status Heartbeat).
+Sprint 3 Build Session — Implement Milestone M3 of `johanf11/arc-node-installer` (including `ADR-009` Paired Vercel Status Heartbeat and `ADR-010` `arc-node status --json` contract).
 
 Read these files first before writing any code:
 1. `AGENTS.md`
-2. `docs/DESIGN_AND_ARCHITECTURE.md` (§4.3, §4.4, §5.6, §5.8, §6.1)
+2. `docs/DESIGN_AND_ARCHITECTURE.md` (§4.3, §4.4, §4.5, §5.6, §5.8, §6.1, §6.2)
 3. `docs/IMPLEMENTATION_PLAN.md` (§2.6, §2.6b, §2.7, §3)
 4. Existing `lib/config_gen.sh`, `lib/service.sh`, `bin/arc-node`, `install.sh`
 
 Scope for THIS sprint ONLY (do not build M4 bundler/release workflow yet; do not touch `johanf11/Arc_Mining_MVP`):
 - `lib/tunnel.sh`: `arc_configure_tunnel`, `arc_probe_stratum_local` (no unguarded `/usr/bin/python3` popup on macOS), and `arc_probe_tcp_external`
-- `lib/status_push.sh` (`ADR-009`): `arc_gen_pair_code` (`ARC-XXXX` unambiguous alphabet), `arc_gen_status_token` (48-hex via `openssl`/`/dev/urandom`), `arc_build_status_payload` (strict allowlist JSON via pure-`awk` `_arc_json_escape`), `arc_push_node_status` (HTTPS-only `--proto '=https' --proto-redir '=https' --max-time 5`, non-fatal on offline/errors, complete no-op when `--no-telemetry`), and `arc_open_dashboard_url` (`open`/`xdg-open` only when interactive and not `--dry-run`/`--non-interactive`/`--no-browser`)
-- Update `lib/config_gen.sh` (`state.env` stores `0600` `ARC_NODE_PAIR_CODE`, `ARC_NODE_STATUS_TOKEN`, `ARC_TELEMETRY_DISABLED`), `bin/arc-node` (add `watch` & `link [--open]`, integrate heartbeat push), and `install.sh` (add `--no-telemetry` & `--no-browser`, print clickable `https://pool-server.vercel.app/my-node?code=ARC-XXXX` link + Before-You-Rent card)
-- Expand `tests/install.bats` (mocked payload tests asserting ZERO `.cookie`, `admin_password`, `bitcoin.conf`, local file paths, or private keys ever appear in JSON; `--no-telemetry` sends zero requests; `ARC-XXXX` format; `shopt -s compat32` checks; local/external Stratum probe unit tests)
+- `lib/status_push.sh` (`ADR-009` / `ADR-010`): `arc_gen_pair_code` (`ARC-XXXX` unambiguous alphabet), `arc_gen_status_token` (48-hex via `openssl`/`/dev/urandom`), `arc_build_status_payload` (canonical `schema_version: 1` strict allowlist JSON via pure-`awk` `_arc_json_escape`, setting `pair_code: null` and `telemetry_enabled: false` when `--no-telemetry` or unpaired), `arc_push_node_status` (HTTPS-only `--proto '=https' --proto-redir '=https' --max-time 5`, non-fatal on offline/errors, complete no-op when `--no-telemetry`), and `arc_open_dashboard_url` (`open`/`xdg-open` only when interactive and not `--dry-run`/`--non-interactive`/`--no-browser`)
+- Update `lib/config_gen.sh` (`state.env` stores `0600` `ARC_NODE_PAIR_CODE`, `ARC_NODE_STATUS_TOKEN`, `ARC_TELEMETRY_DISABLED`), `bin/arc-node` (add `status --json` reusing `arc_build_status_payload` so it works offline under `--no-telemetry`, plus `watch` & `link [--open]`, integrate heartbeat push), and `install.sh` (add `--no-telemetry` & `--no-browser`, print clickable `https://pool-server.vercel.app/my-node?code=ARC-XXXX` link + Before-You-Rent card)
+- Expand `tests/install.bats` (mocked payload tests asserting ZERO `.cookie`, `admin_password`, `bitcoin.conf`, local file paths, or private keys ever appear in JSON; validate `arc-node status --json | jq -e '.schema_version == 1'` both paired and under `--no-telemetry`; `--no-telemetry` sends zero requests; `ARC-XXXX` format; `shopt -s compat32` checks; local/external Stratum probe unit tests)
 
 Hard rules:
 - Stock macOS `/bin/bash` 3.2.57 compatible (no `declare -A`, `${var,,}`, `mapfile`, `|&`, GNU `sed -i`/`timeout`/`grep -P`, or unguarded `/usr/bin/python3`).
@@ -153,7 +153,7 @@ Verify before committing & pushing to `johanf11/arc-node-installer` (`main`):
 3. `bats tests/install.bats`
 4. `jq . config/*.json`
 5. `bash tests/verify_config.sh`
-End with M4 Mac test commands for `arc-node link`, `arc-node watch`, and `--no-telemetry`.
+End with M4 Mac test commands for `arc-node status --json | jq .`, `arc-node link`, `arc-node watch`, and `--no-telemetry`.
 ```
 
 ### Sprint 1 Kickoff Prompt (M1 — Apple Silicon M4 Mac Ready)

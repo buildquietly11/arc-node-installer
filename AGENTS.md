@@ -4,8 +4,9 @@ Read this file together with [`docs/DESIGN_AND_ARCHITECTURE.md`](docs/DESIGN_AND
 
 ## Repository Scope
 
-- **This repository (`johanf11/arc-node-installer`)** owns the standalone open-source terminal installer (`install.sh`), `arc-node` CLI, modular shell libraries (`lib/*.sh`), pool & gateway config templates (`config/*`), test suite (`tests/*`), and Phase 2 native desktop/server packages.
-- **Do NOT add backend pool server code, Terraform, or Vercel frontend code here.** Those live in `johanf11/Arc_Mining_MVP`.
+- **This repository (`johanf11/arc-node-installer`)** is **Layer 1 (Public · MIT Core Engine)**: it owns the standalone open-source terminal installer (`install.sh`), `arc-node` CLI, modular shell libraries (`lib/*.sh`), pool & gateway config templates (`config/*`), test suite (`tests/*`), and Phase 2 native CLI/server packages.
+- **Layer 2 (Public · MIT Community GUI)** will live in a separate repo (`johanf11/arc-node-gui`, Tauri desktop wrapper + optional local `127.0.0.1:7153` UI) consuming `arc-node status --json` (`ADR-010`).
+- **Do NOT add proprietary ArcXBT Cloud SaaS, Arc Hash Index, backend pool server, Terraform, or Vercel dashboard code here.** Those belong to Layer 3 (private/commercial ArcXBT repos / `johanf11/Arc_Mining_MVP`).
 
 ## Hard Protocol & Consensus Invariants
 
@@ -36,6 +37,7 @@ Read this file together with [`docs/DESIGN_AND_ARCHITECTURE.md`](docs/DESIGN_AND
 - **Verify Before Extract**: Stage downloads in `mktemp -d` and validate checksums before unpacking or installing. ArcXBT releases publish **`BLAKE2b-256` (`BLAKE2BSUMS`, `blake2b_256` in `checksums.json`) as the primary release integrity checksum** for `dist/install.sh` and companion web UIs (`arcxbt.ai.studio`, `pool-server.vercel.app`); **`SHA-256` (`SHA256SUMS`, `sha256` in `checksums.json`) is strictly secondary / under the hood** for verifying upstream Knots/`ratum` publisher manifests and stock macOS hosts lacking `b2sum`.
 - **Bash 3.2+ Portable**: Target stock macOS `/bin/bash` (3.2.57). Avoid `declare -A`, `${var,,}` / `${var^^}` (use `tr '[:upper:]' '[:lower:]'`), `mapfile` / `readarray`, `|&`, `sed -i`, `readlink -f`, and `grep -P`. Never expand potentially empty arrays directly under `set -u` (use `"${arr[@]+"${arr[@]}"}"`).
 - **Paired Status Heartbeat (`ADR-009` — `--no-telemetry` & Zero-Secret Payload)**: When enabled (default unless `--no-telemetry`), `lib/status_push.sh` pushes strictly allowlisted, non-sensitive JSON status (`pair_code`, public `miner_address`, `worker_name`, Knots sync state, gateway connected flag, Stratum endpoint/tier, error code, `updated_at`) outbound over HTTPS (`--proto '=https' --proto-redir '=https'`) with a random `0600` bearer token (`ARC_NODE_STATUS_TOKEN`). NEVER send private keys, `.cookie`, `api.admin_password`, `bitcoin.conf`, local file paths, wallet balances, or unconsented LAN IPs. Disable browser auto-open under `--dry-run`, `--non-interactive`, or `--no-browser`.
+- **Open-Core GUI Contract & AGPL-3.0 Firewall (`ADR-010`)**: `arc-node status --json` MUST emit canonical `schema_version: 1` zero-secret JSON (pure-`awk`, zero `python3`, shared allowlist with `ADR-009`; `pair_code: null` and `telemetry_enabled: false` when `--no-telemetry` or unpaired). All GUIs and orchestrators (both open-source `johanf11/arc-node-gui` and proprietary ArcXBT commercial apps/SaaS) MUST invoke unmodified upstream `ratum-gateway` strictly as an external binary via `datum_gateway_config.json` and loopback HTTP (`127.0.0.1:7152`/`8000`) to preserve the MIT / AGPL-3.0 / Proprietary firewall.
 
 ## Apple Silicon M4 macOS (`arm64`) Invariants
 
