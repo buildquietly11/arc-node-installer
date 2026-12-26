@@ -33,7 +33,7 @@ Read this file together with [`docs/DESIGN_AND_ARCHITECTURE.md`](docs/DESIGN_AND
 
 - **Zero-Key Guarantee**: Accept only public Bitcoin BLAKE2b mainnet addresses (`bc1q...` Bech32, `bc1p...` Bech32m, `1...` P2PKH, `3...` P2SH) with full checksum verification (`--allow-legacy-xbt-prefix` for mock tests only). Reject WIF, `xprv`/`yprv`/`zprv`/`tprv`, 64-hex private keys, and seed phrases **without echoing or logging** the input.
 - **No Unnecessary Privilege**: `--mode local` runs unprivileged in `$HOME/.arcxbt/` (`0700` dirs, `0600` configs). Only `--mode vps` requires root.
-- **Verify Before Extract**: Stage downloads in `mktemp -d` and validate SHA-256 before unpacking or installing.
+- **Verify Before Extract**: Stage downloads in `mktemp -d` and validate checksums before unpacking or installing. ArcXBT releases publish **`BLAKE2b-256` (`BLAKE2BSUMS`, `blake2b_256` in `checksums.json`) as the primary release integrity checksum** for `dist/install.sh` and companion web UIs (`arcxbt.ai.studio`, `pool-server.vercel.app`); **`SHA-256` (`SHA256SUMS`, `sha256` in `checksums.json`) is strictly secondary / under the hood** for verifying upstream Knots/`ratum` publisher manifests and stock macOS hosts lacking `b2sum`.
 - **Bash 3.2+ Portable**: Target stock macOS `/bin/bash` (3.2.57). Avoid `declare -A`, `${var,,}` / `${var^^}` (use `tr '[:upper:]' '[:lower:]'`), `mapfile` / `readarray`, `|&`, `sed -i`, `readlink -f`, and `grep -P`. Never expand potentially empty arrays directly under `set -u` (use `"${arr[@]+"${arr[@]}"}"`).
 
 ## Apple Silicon M4 macOS (`arm64`) Invariants
@@ -56,5 +56,5 @@ shellcheck -S warning install.sh bin/arc-node lib/*.sh scripts/*.sh tests/*.sh
 bats tests/install.bats
 jq . config/pools.json config/datum_gateway_config.example.json
 bash tests/verify_config.sh
-bash scripts/bundle.sh && (cd dist && sha256sum -c SHA256SUMS)
+bash scripts/bundle.sh && (cd dist && b2sum -l 256 -c BLAKE2BSUMS && sha256sum -c SHA256SUMS)
 ```

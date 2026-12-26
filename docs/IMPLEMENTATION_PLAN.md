@@ -21,7 +21,7 @@ This plan turns [`DESIGN_AND_ARCHITECTURE.md`](DESIGN_AND_ARCHITECTURE.md) into 
 | **M1 · Core Installer & Libraries** | Build Bash 3.2+-compatible modular installer and unit tests | `lib/address.sh`, `lib/hardware.sh`, `lib/checksums.sh`, `lib/config_gen.sh`, `install.sh`, `tests/install.bats`, `tests/verify_config.sh` | `shellcheck -S warning` clean; `bats` passes on Ubuntu & macOS; generated JSON accepted by `ratum-gateway v0.1.74` |
 | **M2 · `arc-node` CLI & Supervision** | Build service managers and day-2 user commands | `lib/service.sh`, `bin/arc-node` (`status`, `rental-card`, `verify`, `watch`, `switch-pool`, `logs`, `start`/`stop`/`restart`, `update`, `uninstall`), `AI-SETUP-PROMPT.md`, `docs/SPOT_HASH_GUIDE.md` | G1, G2, G3, G6 passing in clean-room macOS & Linux VMs |
 | **M3 · Spot-Hash Tunnel & Vercel Loop** | Wire 3-tier NAT reachability and live share check | `lib/tunnel.sh` (outbound L4 TCP bridge + external port probe), `arc-node watch` polling `127.0.0.1:8000` + Vercel `/api/stats?miner=<ADDR>`, Before-You-Rent benchmark card | G4 & G5 mock E2E passing; external TCP reachability verified |
-| **M4 · Bundler, CI/CD & Signed Releases** | Single-file release asset pipeline & verification hashes | `scripts/bundle.sh` (inlines `lib/*.sh` into single `dist/install.sh`), `.github/workflows/ci.yml` (`shellcheck` + `bats` matrix), `.github/workflows/release.yml` (`SHA256SUMS`, `SHA256SUMS.asc`, `checksums.json`) | Tagged `v1.0.0` release live with single-command `curl` URL verified |
+| **M4 · Bundler, CI/CD & Signed Releases** | Single-file release asset pipeline & verification hashes | `scripts/bundle.sh` (inlines `lib/*.sh` into single `dist/install.sh`), `.github/workflows/ci.yml` (`shellcheck` + `bats` matrix), `.github/workflows/release.yml` (`BLAKE2BSUMS`, `BLAKE2BSUMS.asc`, `checksums.json` with `blake2b_256` primary + secondary `SHA256SUMS`/`sha256` fallback for stock macOS) | Tagged `v1.0.0` release live with single-command `curl` URL verified |
 | **M5 · Cross-Repo Sync & 100 TH/s PoC** | Connect `Arc_Mining_MVP` (Vercel) & `arcxbt.ai.studio`, run real mainnet test | Real AWS `ratum-prime` pubkey pinned in `config/pools.json`; `Arc_Mining_MVP` migrates to `bc1q`/`bc1p`/`1`/`3` + `ratum-prime` `/stats.json` adapter; `arcxbt.ai.studio` switches to `arc-node-installer` release; 10–100 TH/s MRR `Blake2B` PoC with optional `0.5%` `~charity` split | Live shares confirmed on `https://pool-server.vercel.app/?miner=<ADDR>` in `< 60s`; maturity countdown asserted `height + 25920` |
 | **M6 · Phase 2 Native Packaging** | Native Mac, Windows PC & Linux installers | `docs/PHASE2_NATIVE_ROADMAP.md`, Windows `install.ps1` + signed `.msi`, macOS notarized `.dmg` + Homebrew tap, Linux `.deb`/`.rpm`/AppImage, StartOS `.s9pk` & Umbrel packages | Native installs pass G1–G6 without WSL2 or Gatekeeper prompts |
 
@@ -77,7 +77,7 @@ Every library file under `lib/` MUST be `#!/usr/bin/env bash` compatible with **
 ### 2.7 `install.sh`, `bin/arc-node`, and `scripts/bundle.sh`
 - `install.sh`: Parses CLI flags (or runs 5-step interactive wizard if TTY + no `--non-interactive`), invokes `lib/*.sh`, installs `bin/arc-node`, runs Stages 1–3 pre-spend flight check, prints Spot Hash Order Card + Before-You-Rent guardrails, and offers `arc-node watch`.
 - `bin/arc-node`: Standalone installed CLI exposing `status`, `rental-card`, `verify`, `watch`, `switch-pool`, `logs`, `start`, `stop`, `restart`, `update`, and `uninstall [--purge-data]`.
-- `scripts/bundle.sh`: Deterministically concatenates `lib/*.sh` and `install.sh` (stripping duplicate headers/source lines) into `dist/install.sh` + writes `dist/SHA256SUMS` and `dist/checksums.json` for GitHub Releases and Vercel consumption.
+- `scripts/bundle.sh`: Deterministically concatenates `lib/*.sh` and `install.sh` (stripping duplicate headers/source lines) into `dist/install.sh` + writes **`dist/BLAKE2BSUMS` (`b2sum -l 256` primary)**, secondary `dist/SHA256SUMS` (for stock macOS fallback lacking `b2sum`), and `dist/checksums.json` (`blake2b_256` primary, `sha256` secondary fallback) for GitHub Releases, `arcxbt.ai.studio`, and Vercel consumption.
 
 ---
 
@@ -98,7 +98,7 @@ shellcheck -S warning install.sh bin/arc-node lib/*.sh scripts/*.sh tests/*.sh
 bats tests/install.bats
 jq . config/pools.json config/datum_gateway_config.example.json
 bash tests/verify_config.sh
-bash scripts/bundle.sh && (cd dist && sha256sum -c SHA256SUMS)
+bash scripts/bundle.sh && (cd dist && b2sum -l 256 -c BLAKE2BSUMS && sha256sum -c SHA256SUMS)
 ```
 
 ---
@@ -112,7 +112,7 @@ Keep the planning conversation separate from execution by starting **one fresh c
 | **Sprint 1** | **M1** | `lib/address.sh`, `lib/hardware.sh`, `lib/checksums.sh`, `lib/config_gen.sh`, `install.sh`, `tests/install.bats`, `tests/verify_config.sh` (M4 Mac Bash 3.2+ ready) | `shellcheck -S warning`, `bats`, `jq`, M4 Mac `--dry-run` + binary checksum smoke test |
 | **Sprint 2** | **M2** | `lib/service.sh`, `bin/arc-node`, `AI-SETUP-PROMPT.md`, `docs/SPOT_HASH_GUIDE.md` (`launchd` Background/LowPriorityIO + `zsh` PATH + `systemd`) | G1, G2, G3, G6 on M4 Mac & Linux |
 | **Sprint 3** | **M3** | `lib/tunnel.sh`, `arc-node watch`, Before-You-Rent economics card, live Vercel `/api/stats?miner=<ADDR>` check | G4 & G5 mock E2E + external TCP probe |
-| **Sprint 4** | **M4** | `scripts/bundle.sh`, `.github/workflows/ci.yml` (`ubuntu-latest` + `macos-latest`), `.github/workflows/release.yml`, tag `v1.0.0` | Bundled `dist/install.sh` + `SHA256SUMS` + CI green |
+| **Sprint 4** | **M4** | `scripts/bundle.sh`, `.github/workflows/ci.yml` (`ubuntu-latest` + `macos-latest`), `.github/workflows/release.yml`, tag `v1.0.0` | Bundled `dist/install.sh` + **`BLAKE2BSUMS`** (+ secondary `SHA256SUMS`) + CI green |
 | **Sprint 5** | **M5** | Cross-repo sync (`johanf11/Arc_Mining_MVP` Vercel site + `arcxbt.ai.studio`), real AWS `ratum-prime` pubkey, `100 TH/s` MRR `Blake2B` PoC | Live share confirmation `< 60s` + `height + 25920` maturity check |
 
 ### Sprint 1 Kickoff Prompt (M1 — Apple Silicon M4 Mac Ready)

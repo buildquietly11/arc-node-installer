@@ -12,10 +12,10 @@
    - In `--mode vps`, UFW allows only SSH (`22/tcp`) and Stratum (`23334/tcp`), explicitly denying `8332/tcp`, `7152/tcp`, and `8000/tcp`.
 
 3. **Supply-Chain Verification**
-   - All upstream archives (Bitcoin Knots `29.4.3.knots20260508` and `iohzrd/ratum` `v0.1.74`) are downloaded over HTTPS into an isolated `mktemp -d` directory and verified against pinned SHA-256 digests **before extraction**.
+   - ArcXBT release builds publish **`BLAKE2BSUMS` / `BLAKE2BSUMS.asc` (`BLAKE2b-256`) as the primary release integrity checksum** alongside `checksums.json` (`blake2b_256` primary, `sha256` secondary fallback for stock macOS hosts lacking `b2sum`).
+   - All upstream archives (Bitcoin Knots `29.4.3.knots20260508` and `iohzrd/ratum` `v0.1.74`) are downloaded over HTTPS into an isolated `mktemp -d` directory and verified **strictly before extraction** against their pinned upstream publisher digests (`SHA-256` manifests published by Bitcoin Knots and `iohzrd/ratum`).
    - Any checksum mismatch aborts immediately with exit code `1` and removes temporary files.
-   - Optional GPG signature verification (`SHA256SUMS.asc`) runs when `gpg` is installed.
-   - Release builds publish `SHA256SUMS`, `SHA256SUMS.asc`, and `checksums.json` alongside every tagged GitHub Release.
+   - Optional GPG signature verification (`BLAKE2BSUMS.asc` / upstream `SHA256SUMS.asc`) runs when `gpg` is installed.
 
 4. **Least Privilege**
    - Local mode (`--mode local`) installs strictly inside `$HOME/.arcxbt/` (`0700` directories, `0600` config files) and never invokes `sudo`.
@@ -27,8 +27,13 @@ Rather than piping directly to `bash`, security-conscious operators can download
 
 ```bash
 curl -fsSL https://github.com/johanf11/arc-node-installer/releases/latest/download/install.sh -o install.sh
+curl -fsSL https://github.com/johanf11/arc-node-installer/releases/latest/download/BLAKE2BSUMS -o BLAKE2BSUMS
+b2sum -l 256 -c BLAKE2BSUMS --ignore-missing   # primary BLAKE2b-256 check (macOS w/ coreutils: brew install coreutils)
+
+# Stock macOS fallback (when b2sum is not preinstalled):
 curl -fsSL https://github.com/johanf11/arc-node-installer/releases/latest/download/SHA256SUMS -o SHA256SUMS
-sha256sum -c SHA256SUMS --ignore-missing   # macOS: shasum -a 256 install.sh
+shasum -a 256 -c SHA256SUMS --ignore-missing
+
 less install.sh
 bash install.sh --dry-run
 ```
