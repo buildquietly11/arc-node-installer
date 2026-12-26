@@ -184,6 +184,46 @@ _print_hardware_banner() {
   printf '  Install Dir : %s\n\n' "$ARC_CONFIG_DIR"
 }
 
+# Hostname / IPv4 / bare IPv6 or bracketed IPv6 ([::1]).
+_is_valid_host() {
+  local h="${1:-}"
+  local re_host='^[A-Za-z0-9._:-]+$'
+  local re_v6='^\[[0-9A-Fa-f:.]+\]$'
+  [ -n "$h" ] || return 1
+  [[ "$h" =~ $re_host ]] && return 0
+  [[ "$h" =~ $re_v6 ]] && return 0
+  return 1
+}
+
+_validate_pool_host() {
+  if ! _is_valid_host "${1:-}"; then
+    _log_err "Invalid --pool-host: only letters, digits, '.', '_', ':', '-' (or a bracketed IPv6 address) are allowed."
+    return 1
+  fi
+  return 0
+}
+
+_validate_dashboard_url() {
+  local u="${1:-}"
+  local re_url='^https?://[^[:space:][:cntrl:]]+$'
+  if ! [[ "$u" =~ $re_url ]]; then
+    _log_err "Invalid --dashboard-url: expected an http(s):// URL without whitespace or control characters."
+    return 1
+  fi
+  return 0
+}
+
+_validate_config_dir() {
+  local d="${1:-}"
+  case "$d" in
+    *[[:cntrl:]]*)
+      _log_err "Invalid --config-dir: newlines and control characters are not allowed."
+      return 1
+      ;;
+  esac
+  return 0
+}
+
 _validate_tunnel_endpoint() {
   local ep="$1"
   local host port
@@ -200,6 +240,10 @@ _validate_tunnel_endpoint() {
     _log_err "Invalid --tunnel-endpoint: host must be non-empty and port must be 1..65535."
     return 1
   fi
+  if ! _is_valid_host "$host"; then
+    _log_err "Invalid --tunnel-endpoint host: only letters, digits, '.', '_', ':', '-' (or a bracketed IPv6 address) are allowed."
+    return 1
+  fi
   return 0
 }
 
@@ -211,15 +255,22 @@ _build_ratum_from_source() {
   fi
   (
     set -euo pipefail
-    local build_tmp
+    local build_tmp head_sha stage_path
     build_tmp="$(mktemp -d "${TMPDIR:-/tmp}/arcxbt.XXXXXX")" || exit 1
     trap 'rm -rf "$build_tmp"' EXIT INT TERM
     git clone --depth 1 --branch "v${ARC_RATUM_VERSION}" https://github.com/iohzrd/ratum.git "${build_tmp}/ratum" || exit 1
+    head_sha="$(git -C "${build_tmp}/ratum" rev-parse HEAD)" || exit 1
+    if [ "$head_sha" != "$ARC_RATUM_COMMIT" ]; then
+      printf 'Refusing ratum source build: v%s resolved to %s, expected pinned commit %s.\n' \
+        "$ARC_RATUM_VERSION" "$head_sha" "$ARC_RATUM_COMMIT" >&2
+      exit 1
+    fi
     cargo build --release --manifest-path "${build_tmp}/ratum/Cargo.toml" --bin ratum-gateway || exit 1
-    cp "${build_tmp}/ratum/target/release/ratum-gateway" "${dest_bin}.tmp.$$" || exit 1
-    chmod 0755 "${dest_bin}.tmp.$$" || exit 1
-    arc_prepare_macos_binary "${dest_bin}.tmp.$$" || { rm -f "${dest_bin}.tmp.$$"; exit 1; }
-    mv -f "${dest_bin}.tmp.$$" "$dest_bin" || { rm -f "${dest_bin}.tmp.$$"; exit 1; }
+    stage_path="$( umask 077; mktemp "${1}/.tmp.XXXXXX" )" || exit 1
+    cp "${build_tmp}/ratum/target/release/ratum-gateway" "$stage_path" || { rm -f "$stage_path"; exit 1; }
+    chmod 0755 "$stage_path" || { rm -f "$stage_path"; exit 1; }
+    arc_prepare_macos_binary "$stage_path" || { rm -f "$stage_path"; exit 1; }
+    mv -f "$stage_path" "$dest_bin" || { rm -f "$stage_path"; exit 1; }
   )
 }
 
@@ -329,8 +380,14 @@ main() {
     charity_address="$(_read_default_charity_address)"
   fi
 
+  # --hash-source vps implies --mode vps; resolve before choosing default dirs.
+  if [ "$hash_source" = "vps" ]; then
+    mode="vps"
+  fi
+
   local custom_config_dir="false"
   if [ -n "$config_dir" ]; then
+    _validate_config_dir "$config_dir" || return 1
     custom_config_dir="true"
   elif [ "$mode" = "vps" ]; then
     config_dir="/etc/arcxbt"
@@ -429,6 +486,16 @@ main() {
     mode="vps"
   fi
 
+  # Recompute default config_dir now that mode is final (e.g. interactive Step 3 VPS choice).
+  if [ "$custom_config_dir" != "true" ]; then
+    if [ "$mode" = "vps" ]; then
+      config_dir="/etc/arcxbt"
+    else
+      config_dir="${HOME}/.arcxbt"
+    fi
+    export ARC_CONFIG_DIR="$config_dir"
+  fi
+
   # Step 4: Hash size preset
   if [ -z "$hash_tier" ]; then
     if [ "$interactive" = "true" ]; then
@@ -509,6 +576,10 @@ main() {
   if [ "$tunnel_mode" = "custom" ]; then
     _validate_tunnel_endpoint "$tunnel_endpoint" || return 1
   fi
+  if [ "$pool_mode" = "pool" ] || [ -n "$pool_host" ]; then
+    _validate_pool_host "$pool_host" || return 1
+  fi
+  _validate_dashboard_url "$dashboard_url" || return 1
 
   if [ "$enable_charity" = "true" ]; then
     if [ -z "$charity_address" ] || [[ "$charity_address" == REPLACE_WITH_* ]]; then
@@ -619,13 +690,21 @@ EOF_RATUM
     return 0
   fi
 
-  # Create directories with strict permissions (zero sudo in --mode local).
-  mkdir -p "$config_dir" "$bin_dir" "$gateway_cfg_dir" "$knots_dir" "$logs_dir" "$ARC_SUBMITBLOCKS_DIR"
-  chmod 0700 "$config_dir" "$gateway_cfg_dir" "$knots_dir" "$logs_dir" "$ARC_SUBMITBLOCKS_DIR"
+  # Create private directories with strict permissions under umask 077 (zero sudo in --mode local).
+  ( umask 077; mkdir -p "$config_dir" "$gateway_cfg_dir" "$knots_dir" "$logs_dir" "$ARC_SUBMITBLOCKS_DIR" ) || return 1
+  chmod 0700 "$config_dir" "$gateway_cfg_dir" "$knots_dir" "$logs_dir" "$ARC_SUBMITBLOCKS_DIR" || return 1
+  if [ "$bin_dir" = "${config_dir}/bin" ]; then
+    ( umask 077; mkdir -p "$bin_dir" ) || return 1
+  else
+    mkdir -p "$bin_dir" || return 1
+  fi
 
   if [ -r "${SCRIPT_DIR}/config/pools.json" ]; then
-    cp "${SCRIPT_DIR}/config/pools.json" "${gateway_cfg_dir}/pools.json"
-    chmod 0600 "${gateway_cfg_dir}/pools.json"
+    local pools_tmp
+    pools_tmp="$( umask 077; mktemp "${gateway_cfg_dir}/.tmp.XXXXXX" )" || return 1
+    cp "${SCRIPT_DIR}/config/pools.json" "$pools_tmp" || { rm -f "$pools_tmp"; return 1; }
+    chmod 0600 "$pools_tmp" || { rm -f "$pools_tmp"; return 1; }
+    mv -f "$pools_tmp" "${gateway_cfg_dir}/pools.json" || { rm -f "$pools_tmp"; return 1; }
   fi
 
   arc_write_bitcoin_conf "${knots_dir}/bitcoin.conf" || return 1

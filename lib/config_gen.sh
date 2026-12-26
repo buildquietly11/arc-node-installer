@@ -12,12 +12,62 @@ _ARC_LIB_CONFIG_GEN_LOADED=1
 ARC_PLACEHOLDER_POOL_PUBKEY="REPLACE_WITH_128_HEX_ARC_RATUM_PRIME_PUBKEY"
 export ARC_PLACEHOLDER_POOL_PUBKEY
 
+# Pure-awk JSON string escaper (identical under Bash 3.2 / shopt -s compat32,
+# where ${s//\\/...} does not double backslashes). Escapes \, ", \r, \t, \n,
+# \b, \f, and remaining 0x01-0x1f control bytes as \u00XX.
 _arc_json_escape() {
-  local s="${1:-}"
-  s="${s//\\/\\\\}"
-  s="${s//\"/\\\"}"
-  s="$(printf '%s' "$s" | awk 'BEGIN{ORS=""} {if (NR>1) printf "\\n"; gsub(/\r/,"\\r"); gsub(/\t/,"\\t"); print}')"
-  printf '%s' "$s"
+  printf '%s\n' "${1:-}" | LC_ALL=C awk '
+    BEGIN {
+      ORS = ""
+      for (i = 1; i < 32; i++) ctl[sprintf("%c", i)] = sprintf("\\u%04x", i)
+      ctl["\\"] = "\\\\"
+      ctl["\""] = "\\\""
+      ctl["\r"] = "\\r"
+      ctl["\t"] = "\\t"
+      ctl["\b"] = "\\b"
+      ctl["\f"] = "\\f"
+    }
+    {
+      if (NR > 1) printf "%s", "\\n"
+      n = length($0)
+      out = ""
+      for (i = 1; i <= n; i++) {
+        c = substr($0, i, 1)
+        if (c in ctl) out = out ctl[c]
+        else out = out c
+      }
+      printf "%s", out
+    }'
+}
+
+_arc_mkdir_private() {
+  local d="${1:-}"
+  [ -n "$d" ] || return 1
+  ( umask 077; mkdir -p "$d" ) || return 1
+  chmod 0700 "$d"
+}
+
+_arc_mktemp_in() {
+  local d="${1:-}"
+  [ -n "$d" ] || return 1
+  ( umask 077; mktemp "${d}/.tmp.XXXXXX" )
+}
+
+_arc_resolve_curl_bin() {
+  local c=""
+  if [ -x /usr/bin/curl ]; then
+    c="/usr/bin/curl"
+  else
+    c="$(command -v curl 2>/dev/null || true)"
+    [ -n "$c" ] || c="/usr/bin/curl"
+  fi
+  case "$c" in
+    *[[:cntrl:]]*)
+      printf 'Config error: resolved curl path contains control characters; refusing to write blocknotify.\n' >&2
+      return 1
+      ;;
+  esac
+  printf '%s' "$c"
 }
 
 _arc_sh_quote() {
@@ -106,7 +156,7 @@ arc_validate_pool_pubkey() {
 
 arc_write_bitcoin_conf() {
   local output_path="${1:-}"
-  local out_dir tmp_path curl_bin listen_val
+  local out_dir tmp_path curl_bin curl_q listen_val
   local prune_mb="${ARC_PRUNE_MB:-5500}"
   local dbcache_mb="${ARC_DBCACHE_MB:-256}"
   local par_val="${ARC_PAR:-2}"
@@ -133,11 +183,11 @@ arc_write_bitcoin_conf() {
   fi
 
   out_dir="$(dirname "$output_path")"
-  mkdir -p "$out_dir"
-  chmod 0700 "$out_dir"
+  _arc_mkdir_private "$out_dir" || return 1
 
-  curl_bin="$(command -v curl 2>/dev/null || printf '/usr/bin/curl')"
-  tmp_path="${output_path}.tmp.$$"
+  curl_bin="$(_arc_resolve_curl_bin)" || return 1
+  curl_q="$(_arc_sh_quote "$curl_bin")"
+  tmp_path="$(_arc_mktemp_in "$out_dir")" || return 1
 
   (
     umask 077
@@ -172,7 +222,7 @@ rpcallowip=127.0.0.1
 rpcport=8332
 
 # Instant block notification to local ratum-gateway API
-blocknotify=${curl_bin} -fsS --max-time 2 http://127.0.0.1:7152/NOTIFY >/dev/null 2>&1 || true
+blocknotify=${curl_q} -fsS --max-time 2 http://127.0.0.1:7152/NOTIFY >/dev/null 2>&1 || true
 EOF_BITCOIN_CONF_TAIL
   ) || {
     rm -f "$tmp_path"
@@ -234,11 +284,14 @@ arc_write_gateway_config() {
   fi
 
   admin_pw="$(_arc_gen_admin_password)" || return 1
+  if ! [[ "$admin_pw" =~ ^[0-9a-f]{48}$ ]]; then
+    printf 'Internal error: generated api.admin_password is not 48 lowercase hex characters.\n' >&2
+    return 1
+  fi
 
   out_dir="$(dirname "$output_path")"
-  mkdir -p "$out_dir"
-  chmod 0700 "$out_dir"
-  tmp_path="${output_path}.tmp.$$"
+  _arc_mkdir_private "$out_dir" || return 1
+  tmp_path="$(_arc_mktemp_in "$out_dir")" || return 1
 
   local esc_cookie esc_pool_addr esc_submit_dir esc_pool_host esc_pool_pubkey esc_pool_url esc_stratum_addr esc_log_file esc_admin_pw
   esc_cookie="$(_arc_json_escape "$cookie_file")"
@@ -342,9 +395,8 @@ arc_write_state_env() {
   fi
 
   out_dir="$(dirname "$output_path")"
-  mkdir -p "$out_dir"
-  chmod 0700 "$out_dir"
-  tmp_path="${output_path}.tmp.$$"
+  _arc_mkdir_private "$out_dir" || return 1
+  tmp_path="$(_arc_mktemp_in "$out_dir")" || return 1
 
   (
     umask 077

@@ -13,7 +13,8 @@ ARC_KNOTS_VERSION="29.4.3.knots20260508"
 ARC_RATUM_VERSION="0.1.74"
 ARC_KNOTS_BASE_URL="https://bitcoinknots.org/files/29.x/${ARC_KNOTS_VERSION}"
 ARC_RATUM_BASE_URL="https://github.com/iohzrd/ratum/releases/download/v${ARC_RATUM_VERSION}"
-export ARC_KNOTS_VERSION ARC_RATUM_VERSION ARC_KNOTS_BASE_URL ARC_RATUM_BASE_URL
+ARC_RATUM_COMMIT="b9ea9f605eba9ba5c7642aff1ceafa5ce4b8f62d"
+export ARC_KNOTS_VERSION ARC_RATUM_VERSION ARC_KNOTS_BASE_URL ARC_RATUM_BASE_URL ARC_RATUM_COMMIT
 
 _arc_norm_os() {
   local raw
@@ -155,6 +156,10 @@ arc_prepare_macos_binary() {
   local uname_m="${ARC_TEST_UNAME_M:-$(uname -m 2>/dev/null || printf '')}"
   local signed=0
 
+  if [ -n "$bin_path" ] && [ -L "$bin_path" ]; then
+    printf 'Binary prep error: refusing to prepare symlink: %s\n' "$bin_path" >&2
+    return 1
+  fi
   if [ -z "$bin_path" ] || [ ! -f "$bin_path" ]; then
     printf 'Binary prep error: file not found: %s\n' "$bin_path" >&2
     return 1
@@ -169,7 +174,7 @@ arc_prepare_macos_binary() {
   if command -v xattr >/dev/null 2>&1; then
     if xattr -p com.apple.quarantine "$bin_path" >/dev/null 2>&1; then
       printf 'Notice: clearing macOS quarantine attribute on %s\n' "$(basename "$bin_path")" >&2
-      xattr -dr com.apple.quarantine "$bin_path" 2>/dev/null || true
+      xattr -d com.apple.quarantine "$bin_path" 2>/dev/null || true
     fi
   fi
 
@@ -241,7 +246,7 @@ arc_download_and_verify() {
       ;;
   esac
 
-  mkdir -p "$dest_dir"
+  ( umask 077; mkdir -p "$dest_dir" ) || return 1
 
   # Run download/verify/extract in a subshell so EXIT trap always cleans tmp_dir
   # without overwriting caller traps.
@@ -251,18 +256,32 @@ arc_download_and_verify() {
     local installed_count=0
     local default_bins=("bitcoind" "bitcoin-cli" "ratum-gateway")
     local candidate_bins=()
+    local curl_proto=()
 
     tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/arcxbt.XXXXXX")" || exit 1
     trap 'rm -rf "$tmp_dir"' EXIT INT TERM
 
     archive_path="${tmp_dir}/${filename}"
     extract_dir="${tmp_dir}/extract"
-    mkdir -p "$extract_dir" || exit 1
+    ( umask 077; mkdir -p "$extract_dir" ) || exit 1
 
-    curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 15 --max-time 600 \
-      -o "$archive_path" "$url" || exit 1
+    case "$url" in
+      https://*)
+        curl_proto=(--proto '=https' --proto-redir '=https')
+        ;;
+    esac
+
+    curl "${curl_proto[@]+"${curl_proto[@]}"}" -fsSL --retry 3 --retry-delay 2 \
+      --connect-timeout 15 --max-time 600 -o "$archive_path" "$url" || exit 1
 
     arc_verify_sha256 "$archive_path" "$expected_sha256" || exit 1
+
+    # Reject Tar-Slip archives (absolute paths or ".." traversal segments) before extracting.
+    tar -tzf "$archive_path" > "${tmp_dir}/listing" || exit 1
+    if LC_ALL=C awk '/^\// || /(^|\/)\.\.(\/|$)/ {bad=1} END{exit bad ? 0 : 1}' "${tmp_dir}/listing"; then
+      printf 'Refusing archive %s: contains absolute or ".." path traversal entries.\n' "$filename" >&2
+      exit 1
+    fi
 
     # bsdtar-safe extraction: unpack fully into temp dir, never use GNU --wildcards.
     tar -xzf "$archive_path" -C "$extract_dir" || exit 1
@@ -274,12 +293,12 @@ arc_download_and_verify() {
     fi
 
     for bin_name in "${candidate_bins[@]+"${candidate_bins[@]}"}"; do
-      found_path="$(find "$extract_dir" -type f -name "$bin_name" | awk 'NR==1{print; exit}')" || exit 1
+      found_path="$(find "$extract_dir" -type f -name "$bin_name" | awk 'NR==1{p=$0} END{print p}')" || exit 1
       if [ -n "$found_path" ]; then
         target_path="${dest_dir}/${bin_name}"
-        stage_path="${dest_dir}/.${bin_name}.tmp.$$"
-        cp "$found_path" "$stage_path" || exit 1
-        chmod 0755 "$stage_path" || exit 1
+        stage_path="$( umask 077; mktemp "${dest_dir}/.tmp.XXXXXX" )" || exit 1
+        cp "$found_path" "$stage_path" || { rm -f "$stage_path"; exit 1; }
+        chmod 0755 "$stage_path" || { rm -f "$stage_path"; exit 1; }
         arc_prepare_macos_binary "$stage_path" || { rm -f "$stage_path"; exit 1; }
         mv -f "$stage_path" "$target_path" || { rm -f "$stage_path"; exit 1; }
         installed_count=$(( installed_count + 1 ))
@@ -295,9 +314,9 @@ arc_download_and_verify() {
         [ -n "$found_path" ] || continue
         bin_name="$(basename "$found_path")"
         target_path="${dest_dir}/${bin_name}"
-        stage_path="${dest_dir}/.${bin_name}.tmp.$$"
-        cp "$found_path" "$stage_path" || exit 1
-        chmod 0755 "$stage_path" || exit 1
+        stage_path="$( umask 077; mktemp "${dest_dir}/.tmp.XXXXXX" )" || exit 1
+        cp "$found_path" "$stage_path" || { rm -f "$stage_path"; exit 1; }
+        chmod 0755 "$stage_path" || { rm -f "$stage_path"; exit 1; }
         arc_prepare_macos_binary "$stage_path" || { rm -f "$stage_path"; exit 1; }
         mv -f "$stage_path" "$target_path" || { rm -f "$stage_path"; exit 1; }
         installed_count=$(( installed_count + 1 ))

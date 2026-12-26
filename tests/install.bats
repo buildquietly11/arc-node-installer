@@ -370,3 +370,78 @@ file_mode() {
     .stratum.username_modifiers.charity[""] == 0.995
   ' "${pool_dir}/config/datum_gateway_config.json" >/dev/null
 }
+
+# --- Security hardening regressions ---
+
+@test "config_gen.sh: _arc_json_escape handles backslash, quote, newline, and 0x01 under compat32" {
+  run bash -c '
+    set -euo pipefail
+    shopt -s compat32
+    source "$1"
+    raw=$'\''a\\b"c\nd\x01e\tf\rg'\''
+    esc="$(_arc_json_escape "$raw")"
+    json="$(printf "{\"k\":\"%s\"}" "$esc")"
+    printf "%s" "$json" | jq -e --arg exp "$raw" ".k == \$exp" >/dev/null
+  ' _ "${REPO_ROOT}/lib/config_gen.sh"
+  [ "$status" -eq 0 ]
+}
+
+@test "install.sh: rejects invalid --pool-host, javascript: --dashboard-url, and newline --config-dir" {
+  run bash "${REPO_ROOT}/install.sh" --dry-run --non-interactive \
+    --address "$VALID_P2WPKH" --pool-host 'bad host"inject'
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"Invalid --pool-host"* ]]
+
+  run bash "${REPO_ROOT}/install.sh" --dry-run --non-interactive \
+    --address "$VALID_P2WPKH" --dashboard-url 'javascript:alert(1)'
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"Invalid --dashboard-url"* ]]
+
+  local nl_dir=$'/tmp/arc-bad\ninjected'
+  run bash "${REPO_ROOT}/install.sh" --dry-run --non-interactive \
+    --address "$VALID_P2WPKH" --config-dir "$nl_dir"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"Invalid --config-dir"* ]]
+}
+
+@test "address.sh: arc_check_not_secret rejects leading-newline WIF without echoing it" {
+  source "${REPO_ROOT}/lib/address.sh"
+  local wif="5HueCGU8rMjxEXxiPuD5BDku4MkFqeZyd4dZ1jvhTVqvbTLvyTJ"
+  local payload=$'\n'"${wif}"
+  run arc_check_not_secret "$payload"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"WIF private key"* ]]
+  [[ "$output" != *"$wif"* ]]
+}
+
+@test "checksums.sh: arc_download_and_verify rejects Tar-Slip (../evil) archive before extraction" {
+  source "${REPO_ROOT}/lib/checksums.sh"
+  local src_root="${TEST_TMP}/tarslip-src"
+  local archive="${TEST_TMP}/tarslip.tar.gz"
+  local dest_dir="${TEST_TMP}/tarslip-dest"
+  local escaped_target="${TEST_TMP}/evil"
+  mkdir -p "${src_root}/sub"
+  printf '#!/bin/sh\necho evil\n' > "${src_root}/evil"
+  chmod 0755 "${src_root}/evil"
+  # Create an archive preserving a ../evil member path (-P prevents tar from stripping ../).
+  tar -czPf "$archive" -C "${src_root}/sub" ../evil
+
+  local sha
+  sha="$(arc_sha256_file "$archive")"
+  ARC_ALLOW_FILE_URL=1 run arc_download_and_verify "file://${archive}" "tarslip.tar.gz" "$sha" "$dest_dir"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"path traversal"* ]]
+  [ ! -e "$escaped_target" ]
+  [ ! -e "${dest_dir}/evil" ]
+}
+
+@test "install.sh: VPS hash-source defaults config_dir to /etc/arcxbt" {
+  run bash "${REPO_ROOT}/install.sh" --dry-run --non-interactive \
+    --hash-source vps --address "$VALID_P2WPKH" --worker vps-rig
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Install Dir : /etc/arcxbt"* ]]
+  [[ "$output" == *"/etc/arcxbt/datum_gateway_config.json"* ]]
+  [[ "$output" == *"/etc/arcxbt/state.env"* ]]
+  [[ "$output" == *"/var/lib/arcxbt/knots/bitcoin.conf"* ]]
+}
+

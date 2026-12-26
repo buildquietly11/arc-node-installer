@@ -63,7 +63,8 @@ _arc_base58_char_val() {
 # Reject secret-like inputs WITHOUT ever echoing or logging the input value.
 arc_check_not_secret() {
   local input="${1:-}"
-  local word_count trimmed
+  local word_count trimmed tokens noglob_was
+  local kind=""
   local re_xprv='^(xprv|yprv|zprv|tprv|uprv|vprv|Yprv|Zprv|Uprv|Vprv)[1-9A-HJ-NP-Za-km-z]+$'
   local re_wif='^[5KL9c][1-9A-HJ-NP-Za-km-z]{50,51}$'
   local re_bip38='^6P[1-9A-HJ-NP-Za-km-z]{56}$'
@@ -86,25 +87,35 @@ arc_check_not_secret() {
     return 1
   fi
 
-  trimmed="$(LC_ALL=C printf '%s\n' "$input" | awk 'NR==1{sub(/^[[:space:]]+/,""); sub(/[[:space:]]+$/,""); print}')"
+  # Inspect every non-empty whitespace-separated token across all lines so
+  # leading blank lines or surrounding whitespace cannot bypass detection.
+  # Keeps input strictly in memory (pipe + variable; no temp files, no argv).
+  tokens="$(LC_ALL=C printf '%s\n' "$input" | awk '{for (i = 1; i <= NF; i++) print $i}')"
 
-  if [[ "$trimmed" =~ $re_xprv ]]; then
-    printf 'SECURITY WARNING: Input rejected (detected extended private key; input redacted and not logged).\n' >&2
-    return 1
-  fi
+  local IFS
+  IFS='
+'
+  case "$-" in *f*) noglob_was=1 ;; *) noglob_was=0 ;; esac
+  set -f
+  for trimmed in $tokens; do
+    [ -n "$trimmed" ] || continue
+    if [[ "$trimmed" =~ $re_xprv ]]; then
+      kind="extended private key"
+    elif [[ "$trimmed" =~ $re_wif ]]; then
+      kind="WIF private key"
+    elif [[ "$trimmed" =~ $re_bip38 ]]; then
+      kind="encrypted BIP-38 private key"
+    elif [[ "$trimmed" =~ $re_hex64 ]]; then
+      kind="raw 64-hex private key"
+    fi
+    [ -z "$kind" ] || break
+  done
+  [ "$noglob_was" -eq 1 ] || set +f
+  trimmed=""
+  tokens=""
 
-  if [[ "$trimmed" =~ $re_wif ]]; then
-    printf 'SECURITY WARNING: Input rejected (detected WIF private key; input redacted and not logged).\n' >&2
-    return 1
-  fi
-
-  if [[ "$trimmed" =~ $re_bip38 ]]; then
-    printf 'SECURITY WARNING: Input rejected (detected encrypted BIP-38 private key; input redacted and not logged).\n' >&2
-    return 1
-  fi
-
-  if [[ "$trimmed" =~ $re_hex64 ]]; then
-    printf 'SECURITY WARNING: Input rejected (detected raw 64-hex private key; input redacted and not logged).\n' >&2
+  if [ -n "$kind" ]; then
+    printf 'SECURITY WARNING: Input rejected (detected %s; input redacted and not logged).\n' "$kind" >&2
     return 1
   fi
 
