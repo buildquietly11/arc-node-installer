@@ -1,0 +1,59 @@
+{
+  "bitcoind": {
+    "rpcurl": "http://127.0.0.1:8332",
+    "rpccookiefile": "/home/USER/.arcxbt/knots/.cookie",
+    "work_update_seconds": 40,
+    "notify_fallback": true
+  },
+  "stratum": {
+    "listen_addr": "127.0.0.1",
+    "listen_port": 23334,
+    "max_clients": 128,
+    "max_clients_per_thread": 64,
+    "max_threads": 2,
+    "vardiff_min": 65536,
+    "vardiff_target_shares_min": 3,
+    "vardiff_quickdiff_count": 8,
+    "vardiff_quickdiff_delta": 8,
+    "share_stale_seconds": 120,
+    "require_address_username": true,
+    "username_modifiers": {}
+  },
+  "mining": {
+    "pool_address": "REPLACE_WITH_YOUR_MAINNET_BC1Q_BC1P_1_OR_3_ADDRESS",
+    "coinbase_tag_primary": "",
+    "coinbase_tag_secondary": "ArcXBT",
+    "coinbase_unique_id": 4242,
+    "save_submitblocks_dir": "/home/USER/.arcxbt/logs/submitted_blocks"
+  },
+  "datum": {
+    "pool_host": "datum.arcxbt.com",
+    "pool_port": 23335,
+    "pool_pubkey": "REPLACE_WITH_128_HEX_ARC_RATUM_PRIME_PUBKEY",
+    "pool_url": "https://pool-server.vercel.app",
+    "fallback_pools": [],
+    "pool_pass_workers": true,
+    "pool_pass_full_users": true,
+    "pooled_mining_only": true,
+    "protocol_v3": true,
+    "protocol_global_timeout": 60
+  },
+  "api": {
+    "listen_addr": "127.0.0.1",
+    "listen_port": 7152,
+    "miner_listen_addr": "127.0.0.1",
+    "miner_listen_port": 8000,
+    "admin_password": "REPLACE_WITH_RANDOM_24_BYTE_HEX",
+    "modify_conf": false
+  },
+  "logger": {
+    "log_to_console": true,
+    "log_to_stderr": false,
+    "log_to_file": true,
+    "log_file": "/home/USER/.arcxbt/logs/ratum-gateway.log",
+    "log_rotate_daily": true,
+    "log_calling_function": true,
+    "log_level_console": 2,
+    "log_level_file": 2
+  }
+}

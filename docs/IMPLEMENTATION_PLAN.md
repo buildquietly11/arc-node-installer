@@ -1,0 +1,137 @@
+---
+title: Arc Node Installer — Implementation Plan & Multi-Agent Handoff
+version: 1.0.0
+status: ready-for-execution
+repository: https://github.com/johanf11/arc-node-installer
+companion_spec: DESIGN_AND_ARCHITECTURE.md
+last_updated: 2026-12-26
+---
+
+# Arc Node Installer — Implementation Plan (`v1.0.0`)
+
+This plan turns [`DESIGN_AND_ARCHITECTURE.md`](DESIGN_AND_ARCHITECTURE.md) into ordered engineering milestones, exact module contracts, QA acceptance gates, and a copy-pasteable handoff prompt for any human developer or AI coding agent working on [`johanf11/arc-node-installer`](https://github.com/johanf11/arc-node-installer).
+
+---
+
+## 1. Milestone Roadmap (`M0` – `M6`)
+
+| Milestone | Scope | Key Deliverables | Exit Gate |
+| :--- | :--- | :--- | :--- |
+| **M0 · Repository Foundation** *(Done in this phase)* | Create standalone public MIT repo `johanf11/arc-node-installer` with canonical docs, configs, and agent rules | `docs/DESIGN_AND_ARCHITECTURE.md`, `docs/IMPLEMENTATION_PLAN.md`, `AGENTS.md`, `README.md`, `LICENSE`, `THIRD_PARTY_NOTICES.md`, `SECURITY.md`, `config/pools.json`, `config/datum_gateway_config.example.json` | Public repo live on `main`; `jq` validates JSON configs; docs aligned on all 8 ADRs |
+| **M1 · Core Installer & Libraries** | Build Bash 3.2+-compatible modular installer and unit tests | `lib/address.sh`, `lib/hardware.sh`, `lib/checksums.sh`, `lib/config_gen.sh`, `install.sh`, `tests/install.bats`, `tests/verify_config.sh` | `shellcheck -S warning` clean; `bats` passes on Ubuntu & macOS; generated JSON accepted by `ratum-gateway v0.1.74` |
+| **M2 · `arc-node` CLI & Supervision** | Build service managers and day-2 user commands | `lib/service.sh`, `bin/arc-node` (`status`, `rental-card`, `verify`, `watch`, `switch-pool`, `logs`, `start`/`stop`/`restart`, `update`, `uninstall`), `AI-SETUP-PROMPT.md`, `docs/SPOT_HASH_GUIDE.md` | G1, G2, G3, G6 passing in clean-room macOS & Linux VMs |
+| **M3 · Spot-Hash Tunnel & Vercel Loop** | Wire 3-tier NAT reachability and live share check | `lib/tunnel.sh` (outbound L4 TCP bridge + external port probe), `arc-node watch` polling `127.0.0.1:8000` + Vercel `/api/stats?miner=<ADDR>`, Before-You-Rent benchmark card | G4 & G5 mock E2E passing; external TCP reachability verified |
+| **M4 · Bundler, CI/CD & Signed Releases** | Single-file release asset pipeline & verification hashes | `scripts/bundle.sh` (inlines `lib/*.sh` into single `dist/install.sh`), `.github/workflows/ci.yml` (`shellcheck` + `bats` matrix), `.github/workflows/release.yml` (`SHA256SUMS`, `SHA256SUMS.asc`, `checksums.json`) | Tagged `v1.0.0` release live with single-command `curl` URL verified |
+| **M5 · Cross-Repo Sync & 100 TH/s PoC** | Connect `Arc_Mining_MVP` (Vercel) & `arcxbt.ai.studio`, run real mainnet test | Real AWS `ratum-prime` pubkey pinned in `config/pools.json`; `Arc_Mining_MVP` migrates to `bc1q`/`bc1p`/`1`/`3` + `ratum-prime` `/stats.json` adapter; `arcxbt.ai.studio` switches to `arc-node-installer` release; 10–100 TH/s MRR `Blake2B` PoC with optional `0.5%` `~charity` split | Live shares confirmed on `https://pool-server.vercel.app/?miner=<ADDR>` in `< 60s`; maturity countdown asserted `height + 25920` |
+| **M6 · Phase 2 Native Packaging** | Native Mac, Windows PC & Linux installers | `docs/PHASE2_NATIVE_ROADMAP.md`, Windows `install.ps1` + signed `.msi`, macOS notarized `.dmg` + Homebrew tap, Linux `.deb`/`.rpm`/AppImage, StartOS `.s9pk` & Umbrel packages | Native installs pass G1–G6 without WSL2 or Gatekeeper prompts |
+
+---
+
+## 2. Exact File & Module API Contracts (`M1` – `M4`)
+
+Every library file under `lib/` MUST be `#!/usr/bin/env bash` compatible with **Bash 3.2+** (stock macOS `/bin/bash`), avoid Bash 4+ associative arrays (`declare -A`), avoid GNU-only flags (`sed -i`, `readlink -f`, `grep -P`), and be safe to `source` without side effects.
+
+### 2.1 `lib/address.sh`
+- **Exports:**
+  - `arc_check_not_secret <input>` — Returns non-zero with redacted error message (never printing `<input>`) if `<input>` matches WIF (`^[5KL][1-9A-HJ-NP-Za-km-z]{50,51}$`), extended private keys (`^(xprv|yprv|zprv|tprv)`), 64-char hex, or `>= 12` whitespace-separated words.
+  - `arc_validate_address <input> [--allow-legacy-xbt-prefix]` — Validates BIP-173 Bech32 (`bc1q...`, witness v0, 20 or 32 bytes), BIP-350 Bech32m (`bc1p...`, witness v1, 32 bytes), Base58Check P2PKH (`1...`, `0x00`), and P2SH (`3...`, `0x05`). Rejects witness v2+, pay-to-anchor, testnet prefixes, and `xbt1...` unless `--allow-legacy-xbt-prefix` is passed. Returns `0` and prints normalized address type (`p2wpkh`, `p2wsh`, `p2tr`, `p2pkh`, `p2sh`, or `legacy-xbt-mock`).
+  - `arc_sanitize_worker <raw>` — Strips invalid characters to `[A-Za-z0-9._-]`, max length `48`, defaults to sanitized hostname.
+
+### 2.2 `lib/hardware.sh`
+- **Exports:**
+  - `arc_detect_platform` — Sets `ARC_OS` (`macos` | `linux`), `ARC_ARCH` (`arm64` | `x86_64`), `ARC_IS_WSL` (`true` | `false`), `ARC_DISTRO`, `ARC_CPU_CORES`, `ARC_RAM_MB`, `ARC_DISK_FREE_GB`, `ARC_HAS_BATTERY` (`true` | `false`).
+  - `arc_select_profile <mode> [override_prune_mb]` — Sets `ARC_PROFILE_NAME`, `ARC_PRUNE_MB`, `ARC_DBCACHE_MB`, `ARC_PAR`, `ARC_MAXMEMPOOL_MB`, `ARC_MAXCONNECTIONS`, `ARC_TXINDEX` (`0` whenever `ARC_PRUNE_MB > 0`), `ARC_BLOCKMAXWEIGHT=785000`, `ARC_BLOCKRESERVEDWEIGHT=66000`.
+  - `arc_detect_lan_ip` — Returns primary private IPv4 (`ipconfig getifaddr en0` / `en1` on macOS; `ip route get 1.1.1.1` on Linux) or `127.0.0.1` fallback.
+  - `arc_check_preflight` — Verifies `curl`, `tar`, SHA-256 tool (`shasum` or `sha256sum`), and minimum free disk (`>= 12 GB` for laptop pruned mode; warns cleanly if `--dry-run`).
+
+### 2.3 `lib/checksums.sh`
+- **Exports:**
+  - `ARC_KNOTS_VERSION="29.4.3.knots20260508"`
+  - `ARC_RATUM_VERSION="0.1.74"`
+  - `arc_knots_asset <os> <arch>` — Prints `<url> <filename> <sha256>` using the exact verified table in `docs/DESIGN_AND_ARCHITECTURE.md` §5.1.
+  - `arc_ratum_asset <os> <arch>` — Prints `<url> <filename> <sha256>` using the exact verified table in `docs/DESIGN_AND_ARCHITECTURE.md` §5.1.
+  - `arc_download_and_verify <url> <filename> <expected_sha256> <dest_dir>` — Downloads into `mktemp -d`, verifies SHA-256 cleanly across macOS (`shasum -a 256`) and Linux (`sha256sum`), aborts with exit `1` on mismatch, cleans temp directory on `EXIT`/`ERR`.
+  - `arc_verify_knots_gpg <sha256sums_file> <sig_file>` — Optional non-fatal check if `gpg` and pinned maintainer keys are present.
+
+### 2.4 `lib/config_gen.sh`
+- **Exports:**
+  - `arc_vardiff_for_tier <tier> <hash_source>` — Maps `starter`/`small`/`medium`/`large` (`512` for local GPU test, `4096`, `65536`, `262144`, `8388608`) and outputs `ARC_VARDIFF_MIN` + `ARC_MRR_PASSWORD_HINT`.
+  - `arc_write_bitcoin_conf <output_path>` — Writes `0600` loopback-only `bitcoin.conf` resolving `command -v curl` dynamically for `blocknotify` (`http://127.0.0.1:7152/NOTIFY`). Omits `txindex=1` whenever `ARC_PRUNE_MB > 0`.
+  - `arc_write_gateway_config <output_path>` — Writes `0600` `datum_gateway_config.json` conforming strictly to `iohzrd/ratum` `v0.1.74` `gateway/src/config.rs`, generating random 24-byte hex `api.admin_password`, binding `api` & `miner_listen` strictly to `127.0.0.1`, setting `stratum.require_address_username: true`, and configuring optional `stratum.username_modifiers.charity` (`0.005`) when `--enable-charity-split` is passed.
+  - `arc_write_state_env <output_path>` — Writes `0600` `~/.arcxbt/config/state.env` recording mode, address, worker, hash source/tier, tunnel details, dashboard URL, and installed versions.
+  - `arc_validate_pool_pubkey <pool_mode> <pubkey>` — Refuses live pooled launch if `pool_pubkey` equals `REPLACE_WITH_128_HEX_ARC_RATUM_PRIME_PUBKEY` (or fails `^[0-9a-fA-F]{128}$`) unless `--dry-run` or `pool_mode=solo`.
+
+### 2.5 `lib/service.sh`
+- **Exports:**
+  - `arc_install_services <mode> <config_dir> <enable_tunnel>` — Writes `launchd` plists (`~/Library/LaunchAgents/com.arcxbt.*.plist`) on macOS local mode, `systemd --user` units on Linux local mode, or system `systemd` units + UFW rules (`allow 22/tcp`, `allow 23334/tcp`, `deny 8332/tcp`, `deny 7152/tcp`, `deny 8000/tcp`) on `--mode vps`.
+  - `arc_service_action <start|stop|restart|status|remove> [knots|gateway|tunnel|all]` — Unified wrapper across `launchctl` and `systemctl`.
+
+### 2.6 `lib/tunnel.sh`
+- **Exports:**
+  - `arc_configure_tunnel <tunnel_mode> <custom_endpoint>` — Handles `auto` (downloads verified static L4 TCP bridge client into `~/.arcxbt/bin/arc-tunnel`), `custom` (records host:port), or `none`.
+  - `arc_probe_stratum_local <host> <port>` — Lightweight Python/nc JSON-RPC `mining.subscribe` check returning `0` when gateway responds.
+  - `arc_probe_tcp_external <host> <port>` — Checks reachability via pool probe endpoint (or direct connect fallback) before printing the Spot Hash Order Card.
+
+### 2.7 `install.sh`, `bin/arc-node`, and `scripts/bundle.sh`
+- `install.sh`: Parses CLI flags (or runs 5-step interactive wizard if TTY + no `--non-interactive`), invokes `lib/*.sh`, installs `bin/arc-node`, runs Stages 1–3 pre-spend flight check, prints Spot Hash Order Card + Before-You-Rent guardrails, and offers `arc-node watch`.
+- `bin/arc-node`: Standalone installed CLI exposing `status`, `rental-card`, `verify`, `watch`, `switch-pool`, `logs`, `start`, `stop`, `restart`, `update`, and `uninstall [--purge-data]`.
+- `scripts/bundle.sh`: Deterministically concatenates `lib/*.sh` and `install.sh` (stripping duplicate headers/source lines) into `dist/install.sh` + writes `dist/SHA256SUMS` and `dist/checksums.json` for GitHub Releases and Vercel consumption.
+
+---
+
+## 3. QA Acceptance Matrix (`G1` – `G6`) & Verification Commands
+
+| Gate | Test Scope | Pass Criteria |
+| :--- | :--- | :--- |
+| **G1 · Clean-Room Install** | `curl ... \| bash` on fresh macOS `arm64`, macOS `x86_64`, Ubuntu 24.04 `x86_64`, Debian `arm64` | Zero Docker/Rust/sudo required in local mode; exits `0`; SHA-256 verified before extract; services supervised cleanly. |
+| **G2 · Security & Address Audit** | Bad checksum `bc1q`, `xbt1...`, 12-word seed, WIF key, 64-hex key; `ss -ltnp` / `lsof -iTCP` port check | All invalid/secret inputs rejected without echoing or logging; `8332`, `7152`, `8000` bound **strictly to `127.0.0.1`**. |
+| **G3 · Real `ratum-gateway` Boot** | Execute `ratum-gateway v0.1.74 -c datum_gateway_config.json` against Knots `29.4.3.knots20260508` | Zero schema/parse errors; authenticates via `.cookie`; serves `/stats.json` on `127.0.0.1:7152`. |
+| **G4 · Blake2b Template & Split** | Check `getblocktemplate` + `/stats.json` coinbaser outputs (plus `--enable-charity-split` `0.5%` test) | v2 (164-byte) Blake2b header; `blockmaxweight=785000`; `blockreservedweight=66000`; valid payout splits. |
+| **G5 · Live Spot-Hash E2E** | Point 10–100 TH/s MiningRigRentals (`Blake2B`) rental at Spot Hash Order Card endpoint | Shares accepted locally, forwarded over DATUM `23335`, visible in `< 60s` on `https://pool-server.vercel.app/?miner=<ADDR>` and `arc-node watch`. |
+| **G6 · Zero Lock-In & Uninstall** | `arc-node switch-pool solo` → verify solo template → `switch-pool arc` → `uninstall` | Clean pool swap without recompilation; zero orphan processes after uninstall; chainstate preserved unless `--purge-data`. |
+
+**Required CI & Local Checks:**
+```bash
+shellcheck -S warning install.sh bin/arc-node lib/*.sh scripts/*.sh tests/*.sh
+bats tests/install.bats
+jq . config/pools.json config/datum_gateway_config.example.json
+bash tests/verify_config.sh
+bash scripts/bundle.sh && (cd dist && sha256sum -c SHA256SUMS)
+```
+
+---
+
+## 4. Copy-Pasteable Multi-Agent Handoff Prompt
+
+Share this prompt with **any** coding agent (Antigravity, Claude Code, Cursor, Codex, Gemini, or Google AI Studio) alongside `johanf11/arc-node-installer`:
+
+```markdown
+You are implementing Milestone M1–M4 of `https://github.com/johanf11/arc-node-installer`
+(open-source sovereign XBT Blake2b-256 Bitcoin Knots 29.4.3+ & DATUM `ratum-gateway`
+shell installer for Arc Mining Pool).
+
+Read these three repository files FIRST before writing any code:
+1. `AGENTS.md` (hard invariants, pinned SHA-256s, test commands)
+2. `docs/DESIGN_AND_ARCHITECTURE.md` (ADRs, exact config schemas, UX, security)
+3. `docs/IMPLEMENTATION_PLAN.md` (module API contracts, M1–M6 roadmap, gates G1–G6)
+
+Non-negotiable engineering rules:
+- Bash 3.2+ compatible (stock macOS `/bin/bash`): no `declare -A`, no GNU-only `sed -i` / `grep -P`.
+- Download ONLY pinned `29.4.3.knots20260508` and `iohzrd/ratum` `v0.1.74` archives verified
+  against embedded SHA-256 sums before extraction. Never use SHA-256 upstream Knots/OCEAN images.
+- Generate `datum_gateway_config.json` matching `iohzrd/ratum` `gateway/src/config.rs` verbatim
+  (never generate `gateway.toml`).
+- Validate Bitcoin mainnet addresses (`bc1q`, `bc1p`, `1`, `3`) with full checksums and reject
+  WIF/`xprv`/64-hex/seed phrases without echoing or logging them.
+- Bind Knots JSON-RPC (`127.0.0.1:8332`) and gateway APIs (`127.0.0.1:7152`, `127.0.0.1:8000`)
+  strictly to loopback. Never emit `txindex=1` when `prune > 0`.
+- Standardize spot-hash docs on MiningRigRentals (`Blake2B`), TideHash, and RouteHash (never
+  NiceHash or SHA-256 Bitaxe/S19/S21).
+- Refuse live pooled launch if `datum.pool_pubkey` is still the `REPLACE_WITH_...` placeholder.
+- Keep `johanf11/Arc_Mining_MVP` untouched while building inside `johanf11/arc-node-installer`.
+
+Run before finishing each milestone:
+- `shellcheck -S warning install.sh bin/arc-node lib/*.sh scripts/*.sh tests/*.sh`
+- `bats tests/install.bats`
+- `jq . config/pools.json config/datum_gateway_config.example.json`
+```

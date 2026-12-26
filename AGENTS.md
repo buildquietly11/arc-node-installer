@@ -1,0 +1,51 @@
+# AGENTS.md — Coding Agent Contract (`johanf11/arc-node-installer`)
+
+Read this file together with [`docs/DESIGN_AND_ARCHITECTURE.md`](docs/DESIGN_AND_ARCHITECTURE.md) and [`docs/IMPLEMENTATION_PLAN.md`](docs/IMPLEMENTATION_PLAN.md) before modifying code in this repository.
+
+## Repository Scope
+
+- **This repository (`johanf11/arc-node-installer`)** owns the standalone open-source terminal installer (`install.sh`), `arc-node` CLI, modular shell libraries (`lib/*.sh`), pool & gateway config templates (`config/*`), test suite (`tests/*`), and Phase 2 native desktop/server packages.
+- **Do NOT add backend pool server code, Terraform, or Vercel frontend code here.** Those live in `johanf11/Arc_Mining_MVP`.
+
+## Hard Protocol & Consensus Invariants
+
+1. **Proof-of-Work**: XBT (Bitcoin BLAKE2b / BTCB2) uses **Blake2b-256** (164-byte v2 header). Upstream SHA-256 Bitcoin Core/Knots and `ghcr.io/ocean-xyz/datum_gateway` images are incompatible and MUST NEVER be referenced.
+2. **Pinned Runtime Downloads (Default)**:
+   - **Bitcoin Knots `29.4.3.knots20260508`** (`https://bitcoinknots.org/files/29.x/29.4.3.knots20260508/`):
+     - `arm64-apple-darwin.tar.gz`: `5c1a8a4df75acde2f15accc4358c678c3597b0244206ba472774e10cf9e86115`
+     - `x86_64-apple-darwin.tar.gz`: `43fc171bba9b54944b69790ea77bb81b4214ec1f8b54862dd927a380fbcb9d57`
+     - `x86_64-linux-gnu.tar.gz`: `4c67f1139b668fc3b98e339dd16112c636b2c0f42c2294b98fb92d1d27943e24`
+     - `aarch64-linux-gnu.tar.gz`: `ec968672b3733751c09f3805987bd1962a4a033737d4d9334328f77298b5d7b0`
+     - `win64-pgpverifiable.zip` (Phase 2): `3035ee70d108f6ff7fa76b99df9e261181da34a471b30946cf5a1e5e504ec709`
+   - **`iohzrd/ratum` `v0.1.74` (`ratum-gateway`, AGPL-3.0 upstream)** (`https://github.com/iohzrd/ratum/releases/download/v0.1.74/`):
+     - `aarch64-macos.tar.gz`: `147da6b714159f65bc201c635f6429e7cae51fc3c08b5f184378baa0763ac8e7`
+     - `x86_64-macos.tar.gz`: `078696066543998682533bad698e5a17466cbe5c4f8c4fdb14281f90a634d7dd`
+     - `x86_64-linux-musl.tar.gz`: `e55e92502fba17923023dd9550c8fa601d1680b4fc233035465765587eb71c15`
+     - `aarch64-linux-musl.tar.gz`: `281b3b111ac6958530cad507fb3b6ef6d61621bf68225778a1d6c4d776d45d98`
+     - `x86_64-windows.zip` (Phase 2): `778298af64a7f3a3c293079cbbe2db06255ef86f5be484dc88d4fc635e25fb10`
+3. **Node Config Rules (`bitcoin.conf`)**: Always set `blockmaxweight=785000`, `blockreservedweight=66000`, `rpcbind=127.0.0.1`, `rpcallowip=127.0.0.1`, `rpcport=8332`. Never emit `txindex=1` when `prune > 0`.
+4. **Gateway Config Rules (`datum_gateway_config.json`)**: Match `iohzrd/ratum` `gateway/src/config.rs` verbatim (`bitcoind`, `stratum`, `mining`, `datum`, `api`, `logger`). Never generate `gateway.toml`. Bind `api.listen_addr` (`7152`) and `api.miner_listen_addr` (`8000`) strictly to `127.0.0.1`. Set `stratum.require_address_username: true`.
+5. **Coinbase Maturity Period**: `25,920` blocks (`~180.0` days nominal at `10.0 min` spacing / `~194.4` days at `10.8 min` observed) active from block `979,919` under Knots `29.4.3+`.
+6. **Pool Defaults**: Primary endpoint `datum.arcxbt.com:23335`, dashboard `https://pool-server.vercel.app`, flat pool fee `0.5%` (`50 bps`), optional zero-fork `0.5%` `~charity` split via `stratum.username_modifiers`. Refuse live pooled launch if `datum.pool_pubkey` is still `REPLACE_WITH_128_HEX_ARC_RATUM_PRIME_PUBKEY`.
+7. **Spot-Hash & Hardware Accuracy**: Reference **MiningRigRentals (`Blake2B`)**, **TideHash**, and **RouteHash** and Sia-family Blake2b ASICs over `stratum+tcp://`. Never instruct users to point SHA-256 miners (Bitaxe, Antminer S19/S21) or NiceHash at XBT.
+
+## Security & Shell Compatibility Rules
+
+- **Zero-Key Guarantee**: Accept only public Bitcoin BLAKE2b mainnet addresses (`bc1q...` Bech32, `bc1p...` Bech32m, `1...` P2PKH, `3...` P2SH) with full checksum verification (`--allow-legacy-xbt-prefix` for mock tests only). Reject WIF, `xprv`/`yprv`/`zprv`/`tprv`, 64-hex private keys, and seed phrases **without echoing or logging** the input.
+- **No Unnecessary Privilege**: `--mode local` runs unprivileged in `$HOME/.arcxbt/` (`0700` dirs, `0600` configs). Only `--mode vps` requires root.
+- **Verify Before Extract**: Stage downloads in `mktemp -d` and validate SHA-256 before unpacking or installing.
+- **Bash 3.2+ Portable**: Target stock macOS `/bin/bash`. Avoid `declare -A`, `mapfile`, `sed -i`, `readlink -f`, and `grep -P`.
+
+## Terminology Guardrails (`DESIGN.md` v2.0.0)
+
+Use canonical terms in all user-facing CLI output, prompts, and docs: `XBT`/`Bitcoin`, `Dedicated Cloud Node`/`Single-Tenant Cloud Instance`, `Block Template Sovereignty`, `Coinbase Maturity Period`, `Transaction Processing Fee`, `Sovereign Hashrate`.
+
+## Verification Commands
+
+```bash
+shellcheck -S warning install.sh bin/arc-node lib/*.sh scripts/*.sh tests/*.sh
+bats tests/install.bats
+jq . config/pools.json config/datum_gateway_config.example.json
+bash tests/verify_config.sh
+bash scripts/bundle.sh && (cd dist && sha256sum -c SHA256SUMS)
+```

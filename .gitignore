@@ -1,0 +1,13 @@
+# Build artifacts & local runtime state
+dist/
+knots/
+logs/
+submitted_blocks/
+*.cookie
+*.log
+*.tmp
+.env
+.env.*
+!.env.example
+.DS_Store
+Thumbs.db

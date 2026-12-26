@@ -1,0 +1,86 @@
+{
+  "schema_version": "1.0.0",
+  "default_profile": "arc_primary",
+  "network": {
+    "chain": "xbt-mainnet",
+    "pow_algorithm": "blake2b-256",
+    "knots_min_version": "29.4.3.knots20260508",
+    "block_max_weight": 785000,
+    "block_reserved_weight": 66000,
+    "coinbase_maturity_blocks": 25920,
+    "coinbase_maturity_activation_height": 979919
+  },
+  "profiles": {
+    "arc_primary": {
+      "display_name": "Arc Mining Pool (Default DATUM v3)",
+      "mode": "pool",
+      "pool_host": "datum.arcxbt.com",
+      "pool_port": 23335,
+      "pool_pubkey": "REPLACE_WITH_128_HEX_ARC_RATUM_PRIME_PUBKEY",
+      "pool_pubkey_status": "staging_placeholder",
+      "pool_url": "https://pool-server.vercel.app",
+      "fee_bps": 50,
+      "pooled_mining_only": true,
+      "protocol_v3": true,
+      "optional_charity_split": {
+        "mechanism": "ratum_gateway_username_modifier",
+        "modifier_name": "charity",
+        "proportion": 0.005,
+        "address": "REPLACE_WITH_CHARITY_MAINNET_ADDRESS"
+      },
+      "notes": "install.sh refuses live pooled startup until pool_pubkey is replaced with a verified 128-hex ratum-prime public key."
+    },
+    "convoy_example": {
+      "display_name": "CONVOY DATUM Pool (Zero Lock-In Template)",
+      "mode": "pool",
+      "pool_host": "datum-beta1.mine.convoy.xyz",
+      "pool_port": 28915,
+      "pool_pubkey": "REPLACE_WITH_OPERATOR_VERIFIED_128_HEX_PUBKEY",
+      "pool_url": "https://convoy.xyz",
+      "pooled_mining_only": true,
+      "protocol_v3": true,
+      "notes": "Included as a zero-lock-in template. Confirm current host, port, and pubkey directly from the operator before enabling."
+    },
+    "solo": {
+      "display_name": "Full Sovereign Solo Mining (Local Knots RPC)",
+      "mode": "solo",
+      "pool_host": "",
+      "pool_port": 23335,
+      "pool_pubkey": "",
+      "pool_url": "",
+      "fee_bps": 0,
+      "pooled_mining_only": false,
+      "protocol_v3": true,
+      "notes": "Constructs Blake2b-256 block templates directly against local 127.0.0.1:8332 with zero pool dependency."
+    }
+  },
+  "spot_hash_marketplaces": [
+    {
+      "name": "MiningRigRentals",
+      "algorithm": "Blake2B",
+      "stratum_scheme": "stratum+tcp://"
+    },
+    {
+      "name": "TideHash",
+      "algorithm": "Blake2B",
+      "stratum_scheme": "stratum+tcp://"
+    },
+    {
+      "name": "RouteHash",
+      "algorithm": "Blake2B",
+      "stratum_scheme": "stratum+tcp://"
+    }
+  ],
+  "economics_fallback": {
+    "network_hashrate_ph": 42.32,
+    "block_reward_xbt_min": 3.125,
+    "block_reward_xbt_max": 3.133,
+    "intrinsic_yield_sats_th_day_min": 2710,
+    "intrinsic_yield_sats_th_day_max": 2760,
+    "max_bid_ceiling_sats_th_day_min": 3252,
+    "max_bid_ceiling_sats_th_day_max": 3312,
+    "marketplace_checkout_fee_percent": 3.0,
+    "delivered_efficiency_min_percent": 74.57,
+    "delivered_efficiency_max_percent": 90.0
+  }
+}
