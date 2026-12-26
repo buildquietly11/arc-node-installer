@@ -412,7 +412,7 @@ arc_write_state_env() {
       printf 'ARC_VARDIFF_MIN=%s\n' "$(_arc_sh_quote "${ARC_VARDIFF_MIN:-65536}")"
       printf 'ARC_MRR_PASSWORD_HINT=%s\n' "$(_arc_sh_quote "${ARC_MRR_PASSWORD_HINT:-x}")"
       printf 'ARC_POOL_MODE=%s\n' "$(_arc_sh_quote "${ARC_POOL_MODE:-pool}")"
-      printf 'ARC_POOL_HOST=%s\n' "$(_arc_sh_quote "${ARC_POOL_HOST:-datum.arcxbt.com}")"
+      printf 'ARC_POOL_HOST=%s\n' "$(_arc_sh_quote "${ARC_POOL_HOST-}")"
       printf 'ARC_POOL_PORT=%s\n' "$(_arc_sh_quote "${ARC_POOL_PORT:-23335}")"
       printf 'ARC_DASHBOARD_URL=%s\n' "$(_arc_sh_quote "${ARC_DASHBOARD_URL:-https://pool-server.vercel.app}")"
       printf 'ARC_ENABLE_CHARITY_SPLIT=%s\n' "$(_arc_sh_quote "${ARC_ENABLE_CHARITY_SPLIT:-false}")"

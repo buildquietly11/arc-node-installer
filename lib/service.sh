@@ -370,7 +370,7 @@ arc_install_services() {
       "network-online.target arc-knots.service" \
       "arc-knots.service" \
       "$_ARC_SVC_ROOT_DIR" \
-      "${_ARC_SVC_LOGS_DIR}/ratum-gateway.log" \
+      "${_ARC_SVC_LOGS_DIR}/ratum-gateway.console.log" \
       "true" \
       "$exec_gw" || return 1
 
@@ -418,7 +418,7 @@ arc_install_services() {
       "${la_dir}/com.arcxbt.ratum-gateway.plist" \
       "com.arcxbt.ratum-gateway" \
       "$_ARC_SVC_ROOT_DIR" \
-      "${_ARC_SVC_LOGS_DIR}/ratum-gateway.log" \
+      "${_ARC_SVC_LOGS_DIR}/ratum-gateway.console.log" \
       "false" \
       "${_ARC_SVC_BIN_DIR}/ratum-gateway" \
       "-c" \
@@ -437,10 +437,17 @@ arc_install_services() {
     fi
 
     if [ "${ARC_SERVICE_NO_ACTIVATE:-0}" != "1" ] && command -v launchctl >/dev/null 2>&1; then
-      local uid
+      local uid cookie_wait
       uid="$(id -u)"
       launchctl bootout "gui/${uid}/com.arcxbt.knots" >/dev/null 2>&1 || true
       launchctl bootstrap "gui/${uid}" "${la_dir}/com.arcxbt.knots.plist" || return 1
+
+      # Wait briefly for bitcoind to create .cookie before starting ratum-gateway.
+      cookie_wait=0
+      while [ "$cookie_wait" -lt 5 ] && [ ! -r "${_ARC_SVC_KNOTS_DIR}/.cookie" ]; do
+        sleep 1
+        cookie_wait=$(( cookie_wait + 1 ))
+      done
 
       launchctl bootout "gui/${uid}/com.arcxbt.ratum-gateway" >/dev/null 2>&1 || true
       launchctl bootstrap "gui/${uid}" "${la_dir}/com.arcxbt.ratum-gateway.plist" || return 1
@@ -477,7 +484,7 @@ arc_install_services() {
     "network-online.target arc-knots.service" \
     "arc-knots.service" \
     "$_ARC_SVC_ROOT_DIR" \
-    "${_ARC_SVC_LOGS_DIR}/ratum-gateway.log" \
+    "${_ARC_SVC_LOGS_DIR}/ratum-gateway.console.log" \
     "false" \
     "$exec_gw" || return 1
 

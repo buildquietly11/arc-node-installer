@@ -189,7 +189,11 @@ _arc_load_state_env() {
 
   ARC_MODE="${ARC_MODE:-local}"
   ARC_POOL_MODE="${ARC_POOL_MODE:-pool}"
-  ARC_POOL_HOST="${ARC_POOL_HOST:-datum.arcxbt.com}"
+  if [ "$ARC_POOL_MODE" = "solo" ]; then
+    ARC_POOL_HOST=""
+  else
+    ARC_POOL_HOST="${ARC_POOL_HOST:-datum.arcxbt.com}"
+  fi
   ARC_POOL_PORT="${ARC_POOL_PORT:-23335}"
   ARC_DASHBOARD_URL="${ARC_DASHBOARD_URL:-https://pool-server.vercel.app}"
   ARC_STRATUM_LISTEN_ADDR="${ARC_STRATUM_LISTEN_ADDR:-127.0.0.1}"

@@ -619,6 +619,10 @@ main() {
     logs_dir="${config_dir}/logs"
   fi
 
+  if [ "$pool_mode" = "solo" ]; then
+    pool_host=""
+  fi
+
   export ARC_MODE="$mode"
   export ARC_ADDRESS="$address"
   export ARC_ADDRESS_TYPE="$addr_type"
