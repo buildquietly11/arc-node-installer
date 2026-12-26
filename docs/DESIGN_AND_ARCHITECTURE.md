@@ -27,7 +27,7 @@ A user with zero prior experience running Bitcoin nodes or editing configuration
 4. Receive a ready-to-paste **Spot Hash Order Card** for MiningRigRentals (`Blake2B`), TideHash, RouteHash, or a local Blake2b ASIC.
 5. Watch live accepted Blake2b shares appear on the **Vercel pool dashboard** (`https://pool-server.vercel.app/?miner=<ADDR>`) and inside `arc-node watch`.
 
-### 1.2 Resolved Architecture Decision Records (`ADR-001` – `ADR-008`)
+### 1.2 Resolved Architecture Decision Records (`ADR-001` – `ADR-009`)
 
 Every decision below is unified across `johanf11/arc-node-installer`, downstream integration docs, and config schemas.
 
@@ -41,6 +41,7 @@ Every decision below is unified across `johanf11/arc-node-installer`, downstream
 | **ADR-006** | **Pool Fee & Charity Split** | **`0.5%` flat pool fee (`50 bps`)** within `ratum-prime`'s `0–100 bps` cap, aligned with `DESIGN.md` v2.0.0 and `pool-server.vercel.app`. **`0.5%` charity/dev split** implemented in v1.0 via **Option 2: Zero-Fork Gateway-Side `~charity` modifier** (`stratum.username_modifiers` at `0.005` proportion). Option 1 (`ratum-prime` fork adding `--charity-bps`) documented for optional v1.1 enforcement. | Enables immediate launch on unmodified upstream `iohzrd/ratum` `v0.1.74` binaries while honoring Spec V2's charity-wallet proof-of-concept split. |
 | **ADR-007** | **Mainnet Address Validation** | Standard Bitcoin BLAKE2b / Knots `29.4.3+` mainnet addresses: **`bc1q...` (Bech32), `bc1p...` (Bech32m), `1...` (P2PKH), `3...` (P2SH)** with **full checksum verification**. Strict non-logging rejection of WIF private keys, `xprv`/`tprv`/`zprv`, 64-hex keys, and seed phrases. `--allow-legacy-xbt-prefix` reserved strictly for backward-compatible mock tests during `Arc_Mining_MVP` migration. | Real Knots `29.4.3.knots20260508` and `ratum-prime` reject `xbt1...` on mainnet with `BadUsername`. |
 | **ADR-008** | **Spot-Hash Marketplaces & NAT Reachability** | Standardized on **MiningRigRentals (`Blake2B`), TideHash, and RouteHash** and Sia-family Blake2b ASICs over `stratum+tcp://`. **3-tier reachability:** Tier 1 optional outbound Layer-4 TCP Stratum tunnel (`bore`/`frpc`) preserving 100% local template construction; Tier 2 LAN IP / router port-forward + external TCP probe; Tier 3 `--mode vps` public Stratum + UFW. | NiceHash has no Blake2b market; SHA-256 Bitaxe/Antminer S19/S21 cannot mine XBT; external rentals cannot reach `127.0.0.1` behind home NAT. |
+| **ADR-009** | **Paired Vercel Status GUI & Zero-Terminal Desktop App** | **Stage 1 (MVP v1.0):** Outbound-only 15s status heartbeat (`lib/status_push.sh` + `arc-node link`) pairing the user's node to `https://pool-server.vercel.app/my-node?code=ARC-XXXX` (4 traffic-light indicators + Spot Hash Order Card, opt-out via `--no-telemetry`). **Stage 2 (v2.0):** Native **Tauri** desktop wrapper (signed M4 Mac `.dmg` + Windows `.msi`) reusing the exact 4-light UI + `arc-node` core. | HTTPS web apps cannot safely call `http://127.0.0.1:7152` directly due to browser mixed-content/CORS rules. Outbound pairing works in Safari, Chrome, and mobile with zero terminal reading after install and zero sensitive data exposure. |
 
 ---
 
@@ -215,6 +216,62 @@ Per Spec V2 (`§1.2–1.3`), novices must see live or cached fallback economic b
 ```
 
 > **Optional Charity Proof-of-Concept Mode (`--enable-charity-split`):** Appends `~charity` to the displayed workername (e.g., `bc1q....my-macbook~charity`) and enables `stratum.username_modifiers.charity` (`0.005` = `0.5%`) in `datum_gateway_config.json`, using `ratum-gateway`'s native zero-fork split mechanism (ADR-006).
+
+### 4.4 Paired Vercel Status GUI Contract (`ADR-009` — 4-Light Novice Dashboard)
+
+#### Why Outbound Pairing Beats Direct `localhost` Connections
+A web app on `https://pool-server.vercel.app` **cannot reliably call `http://127.0.0.1:7152`** on a user's machine: Safari and Chrome block HTTPS → local HTTP mixed-content/CORS requests, and widening local CORS weakens security. Instead, `install.sh` / `arc-node` pushes non-sensitive status outbound over HTTPS to `POST https://pool-server.vercel.app/api/node-status` using an ephemeral random bearer token (`ARC_NODE_STATUS_TOKEN`, stored `0600` in `state.env`) paired to a short human-readable code (e.g., `ARC-7K2M`), and gives the user a single clickable URL (`https://pool-server.vercel.app/my-node?code=ARC-7K2M`) that works on **Safari, Chrome, Linux, and mobile phones**.
+
+#### Four Traffic-Light Novice Indicators (`/my-node?code=ARC-XXXX`)
+
+| Light | Component | Plain-English States Shown to Novice |
+| :--- | :--- | :--- |
+| **1. Sovereign Node** | Bitcoin Knots `29.4.3+` (Blake2b-256) | Amber: `Syncing XX% (quiet background mode)` → Green: `Synced · Block #...` → Red: `Stopped (copy restart command)` |
+| **2. DATUM Gateway** | `ratum-gateway` ↔ Arc Mining Pool | Amber: `Connecting to Arc Pool...` → Green: `Connected · Block Template Sovereignty ON (0.5% fee)` → Red: `Disconnected` |
+| **3. Ready for Hash** | Copyable **Spot Hash Order Card** | Green: One-click `[ COPY ]` pills for **Pool Host**, **Port**, **Workername** (`bc1q....worker`), **Password** (`d=232830` / `x`), **QR Code**, and **Before You Rent** max bid ceiling (`<= 3,252 sats/TH/day`) |
+| **4. Live Pool Mining** | Arc Pool Backend (`/api/stats`) | Amber: `Waiting for your first share...` → Green: `Mining Active! XX.X TH/s · N valid shares (10m)` + **`25,920`-block (`~180d`) Coinbase Maturity Period** tracker |
+
+#### Outbound Heartbeat JSON Schema (`POST /api/node-status`, 24h TTL)
+Sent every `15s` when active (authenticated via `Authorization: Bearer <ARC_NODE_STATUS_TOKEN>` header, never in URL query strings; **24-hour TTL** server-side):
+
+```json
+{
+  "pair_code": "ARC-7K2M",
+  "miner_address": "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4",
+  "worker_name": "m4-macbook",
+  "node": {
+    "running": true,
+    "synced": false,
+    "progress_pct": 64.2,
+    "tip_height": 980120,
+    "mode": "local",
+    "knots_version": "29.4.3.knots20260508"
+  },
+  "gateway": {
+    "running": true,
+    "pool_connected": true,
+    "pool_mode": "pool",
+    "pool_host": "datum.arcxbt.com",
+    "pool_port": 23335,
+    "ratum_version": "0.1.74"
+  },
+  "stratum": {
+    "ready": true,
+    "reachability": "tunnel",
+    "public_host": "ingress.arcxbt.com",
+    "public_port": 31422,
+    "hash_tier": "small",
+    "password_hint": "d=232830"
+  },
+  "error_code": null,
+  "updated_at": "2026-12-26T21:14:00Z"
+}
+```
+
+#### Strict Privacy Boundary & Opt-Out
+- **NEVER Sent (Hard Denylist):** private keys, seed phrases, `.cookie` contents, `api.admin_password`, `bitcoin.conf` contents, local filesystem paths (`/Users/...`, `/home/...`), wallet balances, or unconsented local LAN IPs (only send a public Stratum host/port when the user configured a tunnel or public VPS endpoint).
+- **Opt-Out:** Passing `--no-telemetry` (or setting `ARC_TELEMETRY_DISABLED=true` in `state.env`) disables **all** outbound heartbeat calls completely; users can still inspect status locally via `arc-node status` or `http://127.0.0.1:7152`.
+- **Browser Handoff:** `install.sh` prints the clickable URL and auto-opens the browser (`open` on macOS, `xdg-open` on Linux) **only** in interactive runs when `--dry-run`, `--non-interactive`, and `--no-browser` are not set. `arc-node link [--open]` reprints or reopens the link anytime.
 
 ---
 
@@ -452,6 +509,8 @@ Implemented in `lib/address.sh` (invoking minimal Python 3 standard-library math
 --config-dir <path>               Default: ~/.arcxbt (local) or /etc/arcxbt (vps)
 --prune-mb <mb>                   Override prune cap (0 = full node; min 550 if > 0)
 --allow-legacy-xbt-prefix         Test/migration flag only (accepts xbt1... in mock harnesses)
+--no-telemetry                    Disable outbound paired status heartbeat (ADR-009)
+--no-browser                      Print paired Vercel URL without auto-opening browser
 --no-launch                       Write configs without starting services
 --dry-run                         Validate inputs & print planned actions without mutating host
 --non-interactive                 Fail fast on missing flags instead of prompting
@@ -460,6 +519,7 @@ Implemented in `lib/address.sh` (invoking minimal Python 3 standard-library math
 
 **`arc-node` Subcommands:**
 - `status` — One-screen summary (Knots sync `%` & height, `ratum-gateway` pool status, active local miners, tunnel host:port, live Vercel status).
+- `link [--open]` — Prints the paired Vercel 4-light GUI URL (`https://pool-server.vercel.app/my-node?code=ARC-XXXX`) and pairing code (opens browser with `--open`).
 - `rental-card` — Reprints Before-You-Rent benchmarks + MiningRigRentals/TideHash/RouteHash/ASIC paste card (+ terminal QR when available).
 - `verify [--mode live|mock] [--verbose]` — Runs 5-stage diagnostic harness (Stage 1 Knots RPC → Stage 2 DATUM handshake → Stage 3 Blake2b template & coinbase splits → Stage 4 Stratum subscribe/reachability → Stage 5 Vercel `/api/stats?miner=<ADDR>` & `height + 25920` maturity check).
 - `watch` — Polls `127.0.0.1:8000/?addr=<ADDR>` and Vercel `/api/stats?miner=<ADDR>` every 10s until first valid share confirms.
@@ -500,16 +560,17 @@ All CLI text, docs, and companion web UI MUST follow `DESIGN.md` v2.0.0:
 | Surface | Owns | Integration Contract with `johanf11/arc-node-installer` |
 | :--- | :--- | :--- |
 | **`johanf11/arc-node-installer`** *(This Spec)* | `install.sh`, `arc-node`, `lib/*.sh`, `config/pools.json`, `AI-SETUP-PROMPT.md`, CI & signed GitHub Releases, Phase 2 native installers | Publishes single-file `install.sh`, `arc-node`, **`BLAKE2BSUMS`**, **`BLAKE2BSUMS.asc`**, secondary `SHA256SUMS` (stock macOS fallback), and `checksums.json` (`blake2b_256` primary, `sha256` secondary) on every `v*` GitHub Release. |
-| **`johanf11/Arc_Mining_MVP`** (`https://pool-server.vercel.app`) | AWS EC2 `ratum-prime` pool backend, `db_logger.py` `/stats.json` adapter, `api/stats.js`, Vercel dashboard UI, Terraform IaC | Links "Download Shell Installer" & "Inspect GitHub Source" to `johanf11/arc-node-installer` latest release; reads `checksums.json` to display **`BLAKE2b-256`** prominently in the verification footer (with secondary `SHA-256` toggle for stock macOS); migrates address validation from `xbt1...` to `bc1q`/`bc1p`/`1`/`3`; wires `POOL_API_URL` for live Stage 5 verification; deprecates `client-onboarding/connect-to-pool.sh`. |
-| **`https://arcxbt.ai.studio`** | Marketing site, P&L estimator, interactive 4-step wizard | Replaces incompatible SHA-256 Docker zip with canonical `johanf11/arc-node-installer` 1-liner + download + **`BLAKE2b-256`** primary checksum pill (with secondary `SHA-256` macOS toggle); switches Stratum URI to `stratum+tcp://`; adds Spot Hash (MiningRigRentals/TideHash/RouteHash) to Step 2; adds Step 4 link to `https://pool-server.vercel.app/?miner=<ADDR>`. |
+| **`johanf11/Arc_Mining_MVP`** (`https://pool-server.vercel.app`) | AWS EC2 `ratum-prime` pool backend, `db_logger.py` `/stats.json` adapter, `api/stats.js`, **`/api/node-status` (24h TTL) & `/my-node?code=ARC-XXXX` 4-light GUI**, Vercel dashboard UI, Terraform IaC | Links "Download Shell Installer" & "Inspect GitHub Source" to `johanf11/arc-node-installer` latest release; reads `checksums.json` to display **`BLAKE2b-256`** prominently in the verification footer (with secondary `SHA-256` toggle for stock macOS); hosts `/my-node` Paired 4-Light Status GUI (`ADR-009`) consuming `/api/node-status` + `/api/stats`; migrates address validation from `xbt1...` to `bc1q`/`bc1p`/`1`/`3`; wires `POOL_API_URL` for live Stage 5 verification; deprecates `client-onboarding/connect-to-pool.sh`. |
+| **`https://arcxbt.ai.studio`** | Marketing site, P&L estimator, interactive 4-step wizard | Replaces incompatible SHA-256 Docker zip with canonical `johanf11/arc-node-installer` 1-liner + download + **`BLAKE2b-256`** primary checksum pill (with secondary `SHA-256` macOS toggle); switches Stratum URI to `stratum+tcp://`; adds Spot Hash (MiningRigRentals/TideHash/RouteHash) to Step 2; adds Step 4 link to `https://pool-server.vercel.app/my-node` & `/?miner=<ADDR>`. |
 
 ---
 
-## 8. Phase 2 Cross-Platform Native Optimization Roadmap
+## 8. Phase 2 Cross-Platform Native Optimization & Zero-Terminal Desktop Roadmap
 
 | Phase | Target | Packaging & OS-Specific Optimizations |
 | :--- | :--- | :--- |
-| **Phase 1 (MVP v1.0)** | macOS (`arm64`/`x86_64`), Linux (`x86_64`/`aarch64`), Windows via **WSL2** | Single-file open-source `install.sh` + `arc-node` CLI; verified static binaries; outbound L4 TCP tunnel; live Vercel verification loop. |
-| **Phase 2A** | **Windows 10/11 Native** | PowerShell bootstrapper (`install.ps1`) + signed `.msi` installer using pinned `win64` Knots & `ratum-gateway` zips; native Windows Service wrapper; Windows Defender Firewall rules (loopback `8332`, optional `23334`); system tray monitor. |
-| **Phase 2B** | **macOS Native** | Apple Developer ID signed & notarized `.dmg` menu-bar app + Homebrew tap (`brew install johanf11/tap/arc-node`); zero Gatekeeper prompt; Apple Silicon thermal scheduling (`taskpolicy -b`) and battery-power auto-throttle. |
-| **Phase 2C** | **Linux & Home Servers** | Signed `.deb` / `.rpm` / AppImage packages with `systemd` sandboxing (`ProtectHome`, `MemoryMax`, `CPUQuota`), plus pre-configured **Start9 (`StartOS .s9pk`)** and **Umbrel** server apps. |
+| **Phase 1 (MVP v1.0)** | macOS (`arm64`/`x86_64`), Linux (`x86_64`/`aarch64`), Windows via **WSL2** | Single-file open-source `install.sh` + `arc-node` CLI; verified static binaries; outbound L4 TCP tunnel; **Paired Vercel 4-Light Status GUI (`/my-node?code=ARC-XXXX`, `ADR-009`)**. |
+| **Phase 2A (Zero-Terminal GUI)** | **Native Desktop App (macOS M4 `.dmg` & Windows `.msi`)** | Lightweight **Tauri** desktop wrapper (~8 MB) embedding the exact 4-light visual setup wizard + `arc-node` core and menu-bar / system-tray green light so novices never open Terminal. |
+| **Phase 2B** | **Windows 10/11 CLI / Service** | PowerShell bootstrapper (`install.ps1`) + signed `.msi` service using pinned `win64` Knots & `ratum-gateway` zips; native Windows Service wrapper; Windows Defender Firewall rules (loopback `8332`, optional `23334`). |
+| **Phase 2C** | **macOS Native Packaging** | Apple Developer ID signed & notarized `.dmg` + Homebrew tap (`brew install johanf11/tap/arc-node`); zero Gatekeeper prompt; Apple Silicon thermal scheduling (`taskpolicy -b`) and battery-power auto-throttle. |
+| **Phase 2D** | **Linux & Home Servers** | Signed `.deb` / `.rpm` / AppImage packages with `systemd` sandboxing (`ProtectHome`, `MemoryMax`, `CPUQuota`), plus pre-configured **Start9 (`StartOS .s9pk`)** and **Umbrel** server apps. |
