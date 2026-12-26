@@ -250,6 +250,15 @@ Source directory: `https://github.com/iohzrd/ratum/releases/download/v0.1.74/`
 - **Optional `--build-from-source`:** Verifies `cargo`/`rustc`, clones `iohzrd/ratum` at pinned tag `v0.1.74`, builds `cargo build --release --bin ratum-gateway`, and installs into `~/.arcxbt/bin/ratum-gateway`.
 - **Optional `--runtime docker`:** Generates a Blake2b-only `docker-compose.blake2b.yml` (never `linuxserver/bitcoin-knots` or `ocean-xyz/datum_gateway`).
 
+#### Apple Silicon M1–M4 macOS Compatibility Requirements (`arm64`)
+
+1. **Stock `/bin/bash` 3.2.57 Strictness:** Zero `declare -A`, zero `${var,,}` / `${var^^}` (use `tr '[:upper:]' '[:lower:]'`), zero `mapfile` / `readarray`, zero `|&`, and safe empty-array expansion under `set -u` (`"${arr[@]+"${arr[@]}"}"`).
+2. **Zero Xcode CLT `python3` Popup:** Fresh Macs without Xcode Command Line Tools intercept `/usr/bin/python3` with a blocking GUI install dialog. Address checksum validation (`Bech32` BIP-173, `Bech32m` BIP-350, `Base58Check`) must run in preinstalled POSIX tools (`awk`, `openssl`, `xxd`, `bc`/`shasum`), or guard `python3` strictly behind `xcode-select -p >/dev/null 2>&1` with a pure-POSIX fallback.
+3. **BSD vs GNU Tool Parity:** Never use GNU `tar --wildcards`, `sed -i`, `readlink -f`, `grep -P`, `nproc`, `/proc/meminfo`, or `timeout`. Use `bsdtar`-safe temp extraction + binary discovery, `shasum -a 256` (macOS) / `sha256sum` (Linux), `sysctl -n hw.ncpu` / `hw.memsize` / `machdep.cpu.brand_string`, `df -Pk "$HOME"`, `pmset -g batt`, `mktemp -d "${TMPDIR:-/tmp}/arcxbt.XXXXXX"`, and `curl --max-time`.
+4. **`arm64` Code Signing & Quarantine:** Strip `com.apple.quarantine` via `xattr -dr com.apple.quarantine` when present, smoke-test `--version` on extracted binaries, and ad-hoc sign via `codesign --force --sign -` only if unsigned/invalid so Apple Silicon M4 does not kill `ratum-gateway` with `SIGKILL (Code Signature Invalid)`.
+5. **`zsh` PATH Integration:** macOS defaults to `zsh`; add or offer PATH wiring for `$HOME/.arcxbt/bin` (and `$HOME/.local/bin`) in `~/.zshrc` / `~/.zprofile` (plus `~/.bashrc` on Linux).
+6. **M4 Thermal / Efficiency-Core `launchd` Scheduling:** Configure `ProcessType=Background` and `LowPriorityIO=true` on `com.arcxbt.knots.plist` so pruned Initial Block Download stays quiet on Apple Silicon Efficiency cores.
+
 ### 5.2 Filesystem Layout & Permissions
 
 | Mode | Root Path | Service User | Key File Permissions |
@@ -416,7 +425,7 @@ Implemented in `lib/address.sh` (invoking minimal Python 3 standard-library math
 
 ### 5.7 Service Supervision (`launchd` & `systemd`)
 
-- **macOS (`--mode local`):** Writes LaunchAgents to `~/Library/LaunchAgents/com.arcxbt.knots.plist`, `com.arcxbt.ratum-gateway.plist`, and optionally `com.arcxbt.tunnel.plist` (`KeepAlive: true`, `RunAtLoad: true`, stdout/stderr redirected to `~/.arcxbt/logs/`). Loaded via `launchctl bootstrap gui/$(id -u)`.
+- **macOS (`--mode local`):** Writes LaunchAgents to `~/Library/LaunchAgents/com.arcxbt.knots.plist`, `com.arcxbt.ratum-gateway.plist`, and optionally `com.arcxbt.tunnel.plist` (`KeepAlive: true`, `RunAtLoad: true`, stdout/stderr redirected to `~/.arcxbt/logs/`). Sets `<key>ProcessType</key><string>Background</string>` and `<key>LowPriorityIO</key><true/>` on `com.arcxbt.knots.plist` for quiet Apple Silicon M4 Efficiency-core scheduling, wires `$HOME/.arcxbt/bin` into `~/.zshrc` / `~/.zprofile`, and loads via `launchctl bootstrap gui/$(id -u)`.
 - **Linux Desktop (`--mode local`):** Writes user units to `~/.config/systemd/user/arc-knots.service`, `arc-ratum-gateway.service`, and optionally `arc-tunnel.service` (`Restart=always`, `RestartSec=5`, `NoNewPrivileges=true`). Activated via `systemctl --user enable --now` (with optional `loginctl enable-linger` guidance).
 - **Linux VPS (`--mode vps`):** Writes system units to `/etc/systemd/system/arc-*.service` running as unprivileged `arcnode`, `LimitNOFILE=65535`, `PrivateTmp=true`, `NoNewPrivileges=true`, and configures UFW firewall rules.
 

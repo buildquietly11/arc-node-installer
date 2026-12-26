@@ -29,17 +29,17 @@ This plan turns [`DESIGN_AND_ARCHITECTURE.md`](DESIGN_AND_ARCHITECTURE.md) into 
 
 ## 2. Exact File & Module API Contracts (`M1` – `M4`)
 
-Every library file under `lib/` MUST be `#!/usr/bin/env bash` compatible with **Bash 3.2+** (stock macOS `/bin/bash`), avoid Bash 4+ associative arrays (`declare -A`), avoid GNU-only flags (`sed -i`, `readlink -f`, `grep -P`), and be safe to `source` without side effects.
+Every library file under `lib/` MUST be `#!/usr/bin/env bash` compatible with **Bash 3.2.57+** (stock macOS `/bin/bash`), avoid `declare -A`, `${var,,}` / `${var^^}` (use `tr '[:upper:]' '[:lower:]'`), `mapfile` / `readarray`, `|&`, unsafe empty-array expansions under `set -u` (`"${arr[@]+"${arr[@]}"}"`), and GNU-only flags (`sed -i`, `readlink -f`, `grep -P`, `tar --wildcards`, `timeout`), and be safe to `source` without side effects.
 
 ### 2.1 `lib/address.sh`
 - **Exports:**
   - `arc_check_not_secret <input>` — Returns non-zero with redacted error message (never printing `<input>`) if `<input>` matches WIF (`^[5KL][1-9A-HJ-NP-Za-km-z]{50,51}$`), extended private keys (`^(xprv|yprv|zprv|tprv)`), 64-char hex, or `>= 12` whitespace-separated words.
-  - `arc_validate_address <input> [--allow-legacy-xbt-prefix]` — Validates BIP-173 Bech32 (`bc1q...`, witness v0, 20 or 32 bytes), BIP-350 Bech32m (`bc1p...`, witness v1, 32 bytes), Base58Check P2PKH (`1...`, `0x00`), and P2SH (`3...`, `0x05`). Rejects witness v2+, pay-to-anchor, testnet prefixes, and `xbt1...` unless `--allow-legacy-xbt-prefix` is passed. Returns `0` and prints normalized address type (`p2wpkh`, `p2wsh`, `p2tr`, `p2pkh`, `p2sh`, or `legacy-xbt-mock`).
+  - `arc_validate_address <input> [--allow-legacy-xbt-prefix]` — Validates BIP-173 Bech32 (`bc1q...`, witness v0, 20 or 32 bytes), BIP-350 Bech32m (`bc1p...`, witness v1, 32 bytes), Base58Check P2PKH (`1...`, `0x00`), and P2SH (`3...`, `0x05`). Must **never** trigger Apple's Xcode CLT `python3` install dialog on a fresh Mac: implement checksums in pure preinstalled POSIX tools (`awk`, `openssl`, `xxd`, `bc`/`shasum`), OR guard `python3` strictly behind `xcode-select -p >/dev/null 2>&1` on macOS with a pure-POSIX fallback. Rejects witness v2+, pay-to-anchor, testnet prefixes, and `xbt1...` unless `--allow-legacy-xbt-prefix` is passed. Returns `0` and prints normalized address type (`p2wpkh`, `p2wsh`, `p2tr`, `p2pkh`, `p2sh`, or `legacy-xbt-mock`).
   - `arc_sanitize_worker <raw>` — Strips invalid characters to `[A-Za-z0-9._-]`, max length `48`, defaults to sanitized hostname.
 
 ### 2.2 `lib/hardware.sh`
 - **Exports:**
-  - `arc_detect_platform` — Sets `ARC_OS` (`macos` | `linux`), `ARC_ARCH` (`arm64` | `x86_64`), `ARC_IS_WSL` (`true` | `false`), `ARC_DISTRO`, `ARC_CPU_CORES`, `ARC_RAM_MB`, `ARC_DISK_FREE_GB`, `ARC_HAS_BATTERY` (`true` | `false`).
+  - `arc_detect_platform` — Sets `ARC_OS` (`macos` | `linux`), `ARC_ARCH` (`arm64` | `x86_64`), `ARC_IS_WSL` (`true` | `false`), `ARC_DISTRO`, `ARC_CPU_BRAND` (`sysctl -n machdep.cpu.brand_string` on macOS), `ARC_CPU_CORES` (`sysctl -n hw.ncpu` on macOS / `nproc` on Linux), `ARC_RAM_MB` (`sysctl -n hw.memsize` on macOS / `/proc/meminfo` on Linux), `ARC_DISK_FREE_GB` (`df -Pk "$HOME"`), `ARC_HAS_BATTERY` (`pmset -g batt` on macOS).
   - `arc_select_profile <mode> [override_prune_mb]` — Sets `ARC_PROFILE_NAME`, `ARC_PRUNE_MB`, `ARC_DBCACHE_MB`, `ARC_PAR`, `ARC_MAXMEMPOOL_MB`, `ARC_MAXCONNECTIONS`, `ARC_TXINDEX` (`0` whenever `ARC_PRUNE_MB > 0`), `ARC_BLOCKMAXWEIGHT=785000`, `ARC_BLOCKRESERVEDWEIGHT=66000`.
   - `arc_detect_lan_ip` — Returns primary private IPv4 (`ipconfig getifaddr en0` / `en1` on macOS; `ip route get 1.1.1.1` on Linux) or `127.0.0.1` fallback.
   - `arc_check_preflight` — Verifies `curl`, `tar`, SHA-256 tool (`shasum` or `sha256sum`), and minimum free disk (`>= 12 GB` for laptop pruned mode; warns cleanly if `--dry-run`).
@@ -50,7 +50,8 @@ Every library file under `lib/` MUST be `#!/usr/bin/env bash` compatible with **
   - `ARC_RATUM_VERSION="0.1.74"`
   - `arc_knots_asset <os> <arch>` — Prints `<url> <filename> <sha256>` using the exact verified table in `docs/DESIGN_AND_ARCHITECTURE.md` §5.1.
   - `arc_ratum_asset <os> <arch>` — Prints `<url> <filename> <sha256>` using the exact verified table in `docs/DESIGN_AND_ARCHITECTURE.md` §5.1.
-  - `arc_download_and_verify <url> <filename> <expected_sha256> <dest_dir>` — Downloads into `mktemp -d`, verifies SHA-256 cleanly across macOS (`shasum -a 256`) and Linux (`sha256sum`), aborts with exit `1` on mismatch, cleans temp directory on `EXIT`/`ERR`.
+  - `arc_download_and_verify <url> <filename> <expected_sha256> <dest_dir>` — Downloads into `mktemp -d "${TMPDIR:-/tmp}/arcxbt.XXXXXX"`, verifies SHA-256 cleanly across macOS (`shasum -a 256`) and Linux (`sha256sum`), extracts with `bsdtar`-safe logic (extract to temp dir and locate binaries — never GNU `tar --wildcards`), aborts with exit `1` on mismatch, cleans temp directory on `EXIT`/`ERR`.
+  - `arc_prepare_macos_binary <binary_path>` — On `Darwin` `arm64`, strips `com.apple.quarantine` (`xattr -dr com.apple.quarantine` if present), verifies executable signature/launch (`--version`), and runs ad-hoc `codesign --force --sign -` only if unsigned/invalid so Apple Silicon M4 never kills `ratum-gateway` with `SIGKILL (Code Signature Invalid)`.
   - `arc_verify_knots_gpg <sha256sums_file> <sig_file>` — Optional non-fatal check if `gpg` and pinned maintainer keys are present.
 
 ### 2.4 `lib/config_gen.sh`
@@ -63,13 +64,14 @@ Every library file under `lib/` MUST be `#!/usr/bin/env bash` compatible with **
 
 ### 2.5 `lib/service.sh`
 - **Exports:**
-  - `arc_install_services <mode> <config_dir> <enable_tunnel>` — Writes `launchd` plists (`~/Library/LaunchAgents/com.arcxbt.*.plist`) on macOS local mode, `systemd --user` units on Linux local mode, or system `systemd` units + UFW rules (`allow 22/tcp`, `allow 23334/tcp`, `deny 8332/tcp`, `deny 7152/tcp`, `deny 8000/tcp`) on `--mode vps`.
+  - `arc_install_services <mode> <config_dir> <enable_tunnel>` — Writes `launchd` plists (`~/Library/LaunchAgents/com.arcxbt.*.plist` with `<key>ProcessType</key><string>Background</string>` and `<key>LowPriorityIO</key><true/>` on `com.arcxbt.knots.plist` for quiet M4 Efficiency-core sync) on macOS local mode, `systemd --user` units on Linux local mode, or system `systemd` units + UFW rules (`allow 22/tcp`, `allow 23334/tcp`, `deny 8332/tcp`, `deny 7152/tcp`, `deny 8000/tcp`) on `--mode vps`.
+  - `arc_configure_shell_path` — Offers/writes PATH entries for `$HOME/.arcxbt/bin` (and `$HOME/.local/bin`) in `~/.zshrc` / `~/.zprofile` on macOS and `~/.bashrc` on Linux.
   - `arc_service_action <start|stop|restart|status|remove> [knots|gateway|tunnel|all]` — Unified wrapper across `launchctl` and `systemctl`.
 
 ### 2.6 `lib/tunnel.sh`
 - **Exports:**
   - `arc_configure_tunnel <tunnel_mode> <custom_endpoint>` — Handles `auto` (downloads verified static L4 TCP bridge client into `~/.arcxbt/bin/arc-tunnel`), `custom` (records host:port), or `none`.
-  - `arc_probe_stratum_local <host> <port>` — Lightweight Python/nc JSON-RPC `mining.subscribe` check returning `0` when gateway responds.
+  - `arc_probe_stratum_local <host> <port>` — Lightweight Python/nc JSON-RPC `mining.subscribe` check returning `0` when gateway responds (guarding `python3` behind `xcode-select -p` on macOS or preferring `nc`).
   - `arc_probe_tcp_external <host> <port>` — Checks reachability via pool probe endpoint (or direct connect fallback) before printing the Spot Hash Order Card.
 
 ### 2.7 `install.sh`, `bin/arc-node`, and `scripts/bundle.sh`
@@ -83,7 +85,7 @@ Every library file under `lib/` MUST be `#!/usr/bin/env bash` compatible with **
 
 | Gate | Test Scope | Pass Criteria |
 | :--- | :--- | :--- |
-| **G1 · Clean-Room Install** | `curl ... \| bash` on fresh macOS `arm64`, macOS `x86_64`, Ubuntu 24.04 `x86_64`, Debian `arm64` | Zero Docker/Rust/sudo required in local mode; exits `0`; SHA-256 verified before extract; services supervised cleanly. |
+| **G1 · Clean-Room Install (+ M4 Mac Smoke Test)** | `curl ... \| bash` (or `bash install.sh --dry-run`) on fresh **Apple Silicon M4 macOS `arm64`**, Intel macOS `x86_64`, Ubuntu 24.04 `x86_64`, Debian `arm64` | Zero Docker/Rust/sudo/Xcode-CLT popup required in local mode; exits `0`; SHA-256 verified before extract; `xattr`/`codesign` clean on M4 `arm64`; services supervised cleanly (`ProcessType=Background` on macOS). |
 | **G2 · Security & Address Audit** | Bad checksum `bc1q`, `xbt1...`, 12-word seed, WIF key, 64-hex key; `ss -ltnp` / `lsof -iTCP` port check | All invalid/secret inputs rejected without echoing or logging; `8332`, `7152`, `8000` bound **strictly to `127.0.0.1`**. |
 | **G3 · Real `ratum-gateway` Boot** | Execute `ratum-gateway v0.1.74 -c datum_gateway_config.json` against Knots `29.4.3.knots20260508` | Zero schema/parse errors; authenticates via `.cookie`; serves `/stats.json` on `127.0.0.1:7152`. |
 | **G4 · Blake2b Template & Split** | Check `getblocktemplate` + `/stats.json` coinbaser outputs (plus `--enable-charity-split` `0.5%` test) | v2 (164-byte) Blake2b header; `blockmaxweight=785000`; `blockreservedweight=66000`; valid payout splits. |
@@ -101,24 +103,72 @@ bash scripts/bundle.sh && (cd dist && sha256sum -c SHA256SUMS)
 
 ---
 
-## 4. Copy-Pasteable Multi-Agent Handoff Prompt
+## 4. Focused Sprint Session Playbook (One Clean Session Per Block)
 
-Share this prompt with **any** coding agent (Antigravity, Claude Code, Cursor, Codex, Gemini, or Google AI Studio) alongside `johanf11/arc-node-installer`:
+Keep the planning conversation separate from execution by starting **one fresh conversation per sprint** in the project workspace (which mounts `johanf11/arc-node-installer`).
+
+| Sprint | Milestone | Scope | Primary Verification |
+| :--- | :--- | :--- | :--- |
+| **Sprint 1** | **M1** | `lib/address.sh`, `lib/hardware.sh`, `lib/checksums.sh`, `lib/config_gen.sh`, `install.sh`, `tests/install.bats`, `tests/verify_config.sh` (M4 Mac Bash 3.2+ ready) | `shellcheck -S warning`, `bats`, `jq`, M4 Mac `--dry-run` + binary checksum smoke test |
+| **Sprint 2** | **M2** | `lib/service.sh`, `bin/arc-node`, `AI-SETUP-PROMPT.md`, `docs/SPOT_HASH_GUIDE.md` (`launchd` Background/LowPriorityIO + `zsh` PATH + `systemd`) | G1, G2, G3, G6 on M4 Mac & Linux |
+| **Sprint 3** | **M3** | `lib/tunnel.sh`, `arc-node watch`, Before-You-Rent economics card, live Vercel `/api/stats?miner=<ADDR>` check | G4 & G5 mock E2E + external TCP probe |
+| **Sprint 4** | **M4** | `scripts/bundle.sh`, `.github/workflows/ci.yml` (`ubuntu-latest` + `macos-latest`), `.github/workflows/release.yml`, tag `v1.0.0` | Bundled `dist/install.sh` + `SHA256SUMS` + CI green |
+| **Sprint 5** | **M5** | Cross-repo sync (`johanf11/Arc_Mining_MVP` Vercel site + `arcxbt.ai.studio`), real AWS `ratum-prime` pubkey, `100 TH/s` MRR `Blake2B` PoC | Live share confirmation `< 60s` + `height + 25920` maturity check |
+
+### Sprint 1 Kickoff Prompt (M1 — Apple Silicon M4 Mac Ready)
+
+Paste this into a **New Conversation** to start Sprint 1 cleanly:
+
+```markdown
+Sprint 1 Build Session — Implement Milestone M1 of `johanf11/arc-node-installer`.
+
+Read these files first before writing any code:
+1. `AGENTS.md`
+2. `docs/DESIGN_AND_ARCHITECTURE.md`
+3. `docs/IMPLEMENTATION_PLAN.md`
+
+Scope for THIS sprint ONLY (do not build M2–M5 yet, do not touch `johanf11/Arc_Mining_MVP`):
+- `lib/address.sh` (BIP-173/350 Bech32/Bech32m + Base58Check validation + redacted secret rejection; NO unguarded `/usr/bin/python3` Xcode CLT popup on macOS)
+- `lib/hardware.sh` (Apple Silicon M4 `arm64`, Intel macOS, Linux/WSL2 detection using `sysctl`, `df -Pk`, `pmset -g batt`, `ipconfig getifaddr`)
+- `lib/checksums.sh` (exact pinned `29.4.3.knots20260508` + `iohzrd/ratum` `v0.1.74` SHA-256 table, `bsdtar`-safe temp extraction, `shasum -a 256` / `sha256sum`, `xattr` quarantine strip + conditional `codesign --force --sign -` on macOS `arm64`)
+- `lib/config_gen.sh` (`0600` `bitcoin.conf` with `blockmaxweight=785000`, `blockreservedweight=66000`, loopback RPC `127.0.0.1:8332`, no `txindex=1` when pruned; `0600` `datum_gateway_config.json` matching `iohzrd/ratum` `gateway/src/config.rs` verbatim; pool pubkey placeholder guard)
+- `install.sh` (Bash 3.2.57+ clean flags + 5-step interactive wizard + `--dry-run` + `--no-launch`)
+- `tests/install.bats` and `tests/verify_config.sh`
+
+Hard rules:
+- Stock macOS `/bin/bash` 3.2.57 compatible: no `declare -A`, no `${var,,}`/`${var^^}`, no `mapfile`/`readarray`, no `|&`, safe `"${arr[@]+"${arr[@]}"}"` under `set -u`, no GNU `tar --wildcards`/`sed -i`/`readlink -f`/`grep -P`/`timeout`.
+- Never log or echo rejected private keys, WIFs, `xprv`s, 64-hex keys, or seed phrases.
+- Never reference incompatible SHA-256 Knots/OCEAN Docker images, NiceHash, Bitaxe/S19/S21, or `gateway.toml`.
+
+Verify before committing & pushing to `johanf11/arc-node-installer` (`main`):
+1. `shellcheck -S warning install.sh lib/*.sh tests/*.sh`
+2. `bats tests/install.bats`
+3. `jq . config/pools.json config/datum_gateway_config.example.json`
+4. `bash tests/verify_config.sh`
+5. `bash install.sh --dry-run --address bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4 --worker m4-macbook`
+End with exact copy-paste test commands I can run directly on my M4 Mac.
+```
+
+### General Multi-Agent Handoff Prompt (`M1` – `M4`)
+
+Share this prompt with **any** external coding agent (Claude Code, Cursor, Codex, Gemini, or Google AI Studio) alongside `johanf11/arc-node-installer`:
 
 ```markdown
 You are implementing Milestone M1–M4 of `https://github.com/johanf11/arc-node-installer`
 (open-source sovereign XBT Blake2b-256 Bitcoin Knots 29.4.3+ & DATUM `ratum-gateway`
-shell installer for Arc Mining Pool).
+shell installer for Arc Mining Pool, including Apple Silicon M4 macOS support).
 
 Read these three repository files FIRST before writing any code:
-1. `AGENTS.md` (hard invariants, pinned SHA-256s, test commands)
+1. `AGENTS.md` (hard invariants, pinned SHA-256s, M4 macOS rules, test commands)
 2. `docs/DESIGN_AND_ARCHITECTURE.md` (ADRs, exact config schemas, UX, security)
 3. `docs/IMPLEMENTATION_PLAN.md` (module API contracts, M1–M6 roadmap, gates G1–G6)
 
 Non-negotiable engineering rules:
-- Bash 3.2+ compatible (stock macOS `/bin/bash`): no `declare -A`, no GNU-only `sed -i` / `grep -P`.
+- Bash 3.2.57+ compatible (stock macOS `/bin/bash`): no `declare -A`, no `${var,,}`/`${var^^}`,
+  no `mapfile`/`readarray`, no `|&`, no GNU-only `sed -i` / `grep -P` / `tar --wildcards` / `timeout`.
+- Zero Xcode CLT `python3` popup on fresh macOS: use pure POSIX checksums or guard behind `xcode-select -p`.
 - Download ONLY pinned `29.4.3.knots20260508` and `iohzrd/ratum` `v0.1.74` archives verified
-  against embedded SHA-256 sums before extraction. Never use SHA-256 upstream Knots/OCEAN images.
+  against embedded SHA-256 sums before extraction; strip quarantine and conditionally ad-hoc sign on macOS `arm64`.
 - Generate `datum_gateway_config.json` matching `iohzrd/ratum` `gateway/src/config.rs` verbatim
   (never generate `gateway.toml`).
 - Validate Bitcoin mainnet addresses (`bc1q`, `bc1p`, `1`, `3`) with full checksums and reject

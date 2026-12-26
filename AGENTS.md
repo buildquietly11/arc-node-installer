@@ -34,7 +34,16 @@ Read this file together with [`docs/DESIGN_AND_ARCHITECTURE.md`](docs/DESIGN_AND
 - **Zero-Key Guarantee**: Accept only public Bitcoin BLAKE2b mainnet addresses (`bc1q...` Bech32, `bc1p...` Bech32m, `1...` P2PKH, `3...` P2SH) with full checksum verification (`--allow-legacy-xbt-prefix` for mock tests only). Reject WIF, `xprv`/`yprv`/`zprv`/`tprv`, 64-hex private keys, and seed phrases **without echoing or logging** the input.
 - **No Unnecessary Privilege**: `--mode local` runs unprivileged in `$HOME/.arcxbt/` (`0700` dirs, `0600` configs). Only `--mode vps` requires root.
 - **Verify Before Extract**: Stage downloads in `mktemp -d` and validate SHA-256 before unpacking or installing.
-- **Bash 3.2+ Portable**: Target stock macOS `/bin/bash`. Avoid `declare -A`, `mapfile`, `sed -i`, `readlink -f`, and `grep -P`.
+- **Bash 3.2+ Portable**: Target stock macOS `/bin/bash` (3.2.57). Avoid `declare -A`, `${var,,}` / `${var^^}` (use `tr '[:upper:]' '[:lower:]'`), `mapfile` / `readarray`, `|&`, `sed -i`, `readlink -f`, and `grep -P`. Never expand potentially empty arrays directly under `set -u` (use `"${arr[@]+"${arr[@]}"}"`).
+
+## Apple Silicon M4 macOS (`arm64`) Invariants
+
+1. **Zero Xcode CLT `python3` Popup**: Never blindly invoke `/usr/bin/python3` on macOS (fresh Macs without Xcode Command Line Tools show a blocking GUI install prompt). Implement Bech32 (BIP-173), Bech32m (BIP-350), and Base58Check (`1...`/`3...`) in preinstalled POSIX tools (`awk`, `openssl`, `xxd`, `bc`/`shasum`), OR guard `python3` behind `xcode-select -p >/dev/null 2>&1` with a pure-POSIX fallback.
+2. **BSD vs GNU Tool Parity**: Extract archives with `bsdtar`-safe logic (unpack to temp dir and locate binaries — never GNU `tar --wildcards`). Use `shasum -a 256` (macOS) / `sha256sum` (Linux), `sysctl -n hw.ncpu`, `sysctl -n hw.memsize`, and `sysctl -n machdep.cpu.brand_string` (never `nproc` / `/proc/meminfo` on macOS), `df -Pk "$HOME"`, `pmset -g batt`, `mktemp -d "${TMPDIR:-/tmp}/arcxbt.XXXXXX"`, and `curl --max-time` (no GNU `timeout` on macOS).
+3. **Code Signing & Quarantine (`arm64`)**: Strip `com.apple.quarantine` via `xattr -dr com.apple.quarantine` when present, verify extracted `arm64` binaries execute `--version`, and ad-hoc sign with `codesign --force --sign -` only if unsigned/invalid so M4 macOS never terminates `ratum-gateway` with `SIGKILL (Code Signature Invalid)`.
+4. **`zsh` PATH Integration**: macOS defaults to `zsh`; add or offer PATH wiring for `$HOME/.arcxbt/bin` (and `$HOME/.local/bin`) in `~/.zshrc` / `~/.zprofile` (plus `~/.bashrc` on Linux).
+5. **M4 Thermal / Efficiency-Core Scheduling**: Set `<key>ProcessType</key><string>Background</string>` and `<key>LowPriorityIO</key><true/>` in `com.arcxbt.knots.plist` so pruned node syncing stays quiet on M4 Efficiency cores.
+
 
 ## Terminology Guardrails (`DESIGN.md` v2.0.0)
 
