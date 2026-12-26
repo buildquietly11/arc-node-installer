@@ -320,6 +320,20 @@ _arc_ensure_vps_user() {
   return 0
 }
 
+_arc_launchd_rebootstrap() {
+  local uid="$1"
+  local label="$2"
+  local plist_path="$3"
+  local wait_s=0
+
+  launchctl bootout "gui/${uid}/${label}" >/dev/null 2>&1 || true
+  while [ "$wait_s" -lt 10 ] && launchctl print "gui/${uid}/${label}" >/dev/null 2>&1; do
+    sleep 1
+    wait_s=$(( wait_s + 1 ))
+  done
+  launchctl bootstrap "gui/${uid}" "$plist_path"
+}
+
 arc_install_services() {
   local mode="${1:-local}"
   local config_dir="${2:-}"
@@ -439,8 +453,7 @@ arc_install_services() {
     if [ "${ARC_SERVICE_NO_ACTIVATE:-0}" != "1" ] && command -v launchctl >/dev/null 2>&1; then
       local uid cookie_wait
       uid="$(id -u)"
-      launchctl bootout "gui/${uid}/com.arcxbt.knots" >/dev/null 2>&1 || true
-      launchctl bootstrap "gui/${uid}" "${la_dir}/com.arcxbt.knots.plist" || return 1
+      _arc_launchd_rebootstrap "$uid" "com.arcxbt.knots" "${la_dir}/com.arcxbt.knots.plist" || return 1
 
       # Wait briefly for bitcoind to create .cookie before starting ratum-gateway.
       cookie_wait=0
@@ -449,12 +462,10 @@ arc_install_services() {
         cookie_wait=$(( cookie_wait + 1 ))
       done
 
-      launchctl bootout "gui/${uid}/com.arcxbt.ratum-gateway" >/dev/null 2>&1 || true
-      launchctl bootstrap "gui/${uid}" "${la_dir}/com.arcxbt.ratum-gateway.plist" || return 1
+      _arc_launchd_rebootstrap "$uid" "com.arcxbt.ratum-gateway" "${la_dir}/com.arcxbt.ratum-gateway.plist" || return 1
 
       if [ "$enable_tunnel" = "true" ]; then
-        launchctl bootout "gui/${uid}/com.arcxbt.tunnel" >/dev/null 2>&1 || true
-        launchctl bootstrap "gui/${uid}" "${la_dir}/com.arcxbt.tunnel.plist" || return 1
+        _arc_launchd_rebootstrap "$uid" "com.arcxbt.tunnel" "${la_dir}/com.arcxbt.tunnel.plist" || return 1
       fi
     fi
     return 0
