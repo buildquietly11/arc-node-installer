@@ -93,6 +93,57 @@ _arc_load_libs() {
   return 0
 }
 
+# Validate that a config_dir is absolute, non-root, non-$HOME, and free of traversal.
+_arc_assert_safe_config_dir() {
+  local raw="${1:-}"
+  local norm home_norm
+
+  if [ -z "$raw" ]; then
+    _log_err "Refusing empty --config-dir."
+    return 1
+  fi
+  case "$raw" in
+    *[[:cntrl:]]*)
+      _log_err "Invalid --config-dir: control characters are not allowed."
+      return 1
+      ;;
+    /*) ;;
+    *)
+      _log_err "Invalid --config-dir: must be an absolute path."
+      return 1
+      ;;
+  esac
+  case "/${raw}/" in
+    */../*|*/./*)
+      _log_err "Invalid --config-dir: relative '.' or '..' segments are not allowed."
+      return 1
+      ;;
+  esac
+
+  # Normalize trailing slashes (keep "/" as "/").
+  norm="$raw"
+  while [ "${#norm}" -gt 1 ] && [ "${norm%/}" != "$norm" ]; do
+    norm="${norm%/}"
+  done
+
+  home_norm="${HOME:-}"
+  while [ "${#home_norm}" -gt 1 ] && [ "${home_norm%/}" != "$home_norm" ]; do
+    home_norm="${home_norm%/}"
+  done
+
+  case "$norm" in
+    /|/etc|/usr|/var|/tmp|/private|/Users|/home|/System|/Library|/Applications|/bin|/sbin|/lib|/opt|/root)
+      _log_err "Refusing unsafe system path for --config-dir: ${norm}"
+      return 1
+      ;;
+  esac
+  if [ -n "$home_norm" ] && [ "$norm" = "$home_norm" ]; then
+    _log_err "Refusing unsafe --config-dir: cannot target \$HOME directly."
+    return 1
+  fi
+  return 0
+}
+
 # Resolve config directory and layout paths.
 _arc_init_paths() {
   local cfg_dir="${ARC_CONFIG_DIR:-}"
@@ -106,12 +157,12 @@ _arc_init_paths() {
     fi
   fi
 
-  case "$cfg_dir" in
-    *[[:cntrl:]]*)
-      _log_err "Invalid --config-dir: control characters are not allowed."
-      return 1
-      ;;
-  esac
+  _arc_assert_safe_config_dir "$cfg_dir" || return 1
+
+  # Strip trailing slashes after validation.
+  while [ "${#cfg_dir}" -gt 1 ] && [ "${cfg_dir%/}" != "$cfg_dir" ]; do
+    cfg_dir="${cfg_dir%/}"
+  done
 
   ARC_CONFIG_DIR="$cfg_dir"
   if [ "$cfg_dir" = "/etc/arcxbt" ]; then
@@ -136,9 +187,14 @@ _arc_init_paths() {
 # Safe state.env parser: allowlists ARC_* keys only, zero eval / zero source.
 _arc_load_state_env() {
   local state_file="$ARC_CLI_STATE_ENV"
-  local line key val
+  local line key val st_mode
 
   [ -r "$state_file" ] || return 1
+  st_mode="$(_arc_file_mode "$state_file")"
+  case "$st_mode" in
+    600|400) ;;
+    *) _log_warn "state.env permissions are ${st_mode} (recommended 600): ${state_file}" ;;
+  esac
 
   while IFS= read -r line || [ -n "$line" ]; do
     case "$line" in
@@ -446,6 +502,16 @@ cmd_verify() {
       if [ "$cfg_pooled" = "true" ]; then
         arc_validate_pool_pubkey "pool" "$cfg_pubkey" "false" >/dev/null 2>&1 || gw_ok=0
       fi
+    else
+      # Pure-POSIX fallback when jq is not installed (e.g. stock macOS).
+      grep -Fq '"rpcurl": "http://127.0.0.1:8332"' "$ARC_CLI_GATEWAY_JSON" || gw_ok=0
+      grep -Fq '"require_address_username": true' "$ARC_CLI_GATEWAY_JSON" || gw_ok=0
+      grep -Fq '"listen_addr": "127.0.0.1"' "$ARC_CLI_GATEWAY_JSON" || gw_ok=0
+      grep -Fq '"miner_listen_addr": "127.0.0.1"' "$ARC_CLI_GATEWAY_JSON" || gw_ok=0
+      grep -Fq '"protocol_v3": true' "$ARC_CLI_GATEWAY_JSON" || gw_ok=0
+      if grep -Fq '"pooled_mining_only": true' "$ARC_CLI_GATEWAY_JSON" && grep -Fq 'REPLACE_WITH_' "$ARC_CLI_GATEWAY_JSON"; then
+        gw_ok=0
+      fi
     fi
 
     if [ "$gw_ok" -eq 1 ]; then
@@ -499,7 +565,7 @@ cmd_verify() {
   # Stage 5: Dashboard & 25,920-block Coinbase Maturity Period
   if [ "$verify_mode" = "live" ]; then
     local stats_url="${ARC_DASHBOARD_URL}/api/stats?miner=${ARC_ADDRESS}"
-    if command -v curl >/dev/null 2>&1 && curl -fsS --max-time 5 "$stats_url" >/dev/null 2>&1; then
+    if command -v curl >/dev/null 2>&1 && curl -fsS --proto '=https' --proto-redir '=https' --max-time 5 "$stats_url" >/dev/null 2>&1; then
       _log_ok "Stage 5/5 — Dashboard API reachable (${ARC_DASHBOARD_URL}) · Coinbase Maturity Period: 25,920 blocks"
     else
       _log_warn "Stage 5/5 — Dashboard API not yet reachable (${stats_url}); local node checks complete"
@@ -659,7 +725,7 @@ cmd_switch_pool() {
     fi
   fi
 
-  # Atomically update datum_gateway_config.json (preserving admin_password and other settings).
+  # Atomically update datum_gateway_config.json (preserving admin_password and loopback APIs).
   if command -v jq >/dev/null 2>&1; then
     local tmp_json
     tmp_json="$( umask 077; mktemp "${ARC_CLI_CFG_DIR}/.tmp.XXXXXX" )" || return 1
@@ -673,20 +739,25 @@ cmd_switch_pool() {
        | .datum.pool_port = $port
        | .datum.pool_pubkey = $pubkey
        | .datum.pool_url = $url
-       | .datum.pooled_mining_only = $pooled' \
+       | .datum.pooled_mining_only = $pooled
+       | .api.listen_addr = "127.0.0.1"
+       | .api.miner_listen_addr = "127.0.0.1"' \
       "$ARC_CLI_GATEWAY_JSON" > "$tmp_json"; then
       rm -f "$tmp_json"
       _log_err "Failed to update datum_gateway_config.json."
       return 1
     fi
-    if ! jq empty "$tmp_json" >/dev/null 2>&1; then
+    if ! jq -e '.api.listen_addr == "127.0.0.1" and .api.miner_listen_addr == "127.0.0.1"' "$tmp_json" >/dev/null 2>&1; then
       rm -f "$tmp_json"
-      _log_err "Updated datum_gateway_config.json failed JSON validation."
+      _log_err "Updated datum_gateway_config.json failed JSON/loopback validation."
       return 1
     fi
     chmod 0600 "$tmp_json"
     mv -f "$tmp_json" "$ARC_CLI_GATEWAY_JSON"
   else
+    local existing_pw=""
+    existing_pw="$(LC_ALL=C awk -F'"' '/"admin_password"[[:space:]]*:/ {print $4; exit}' "$ARC_CLI_GATEWAY_JSON" 2>/dev/null || true)"
+    export ARC_PRESERVE_ADMIN_PASSWORD="$existing_pw"
     export ARC_POOL_MODE="$new_mode"
     export ARC_POOL_HOST="$new_host"
     export ARC_POOL_PORT="$new_port"
@@ -695,7 +766,11 @@ cmd_switch_pool() {
     export ARC_COOKIE_FILE="${ARC_CLI_KNOTS_DIR}/.cookie"
     export ARC_SUBMITBLOCKS_DIR="${ARC_CLI_LOGS_DIR}/submitted_blocks"
     export ARC_GATEWAY_LOG_FILE="${ARC_CLI_LOGS_DIR}/ratum-gateway.log"
-    arc_write_gateway_config "$ARC_CLI_GATEWAY_JSON" || return 1
+    arc_write_gateway_config "$ARC_CLI_GATEWAY_JSON" || {
+      unset ARC_PRESERVE_ADMIN_PASSWORD
+      return 1
+    }
+    unset ARC_PRESERVE_ADMIN_PASSWORD
   fi
 
   export ARC_POOL_MODE="$new_mode"
@@ -853,6 +928,23 @@ cmd_uninstall() {
   done
 
   _arc_load_state_env || ARC_MODE="local"
+
+  # Re-verify all target paths before any destructive operation.
+  _arc_assert_safe_config_dir "$ARC_CONFIG_DIR" || return 1
+  _arc_assert_safe_config_dir "$ARC_CLI_CFG_DIR" || return 1
+  _arc_assert_safe_config_dir "$ARC_CLI_LOGS_DIR" || return 1
+  _arc_assert_safe_config_dir "$ARC_CLI_KNOTS_DIR" || return 1
+
+  # Require an ArcXBT layout marker (or canonical .arcxbt / /etc/arcxbt path) before deleting.
+  if [ "$ARC_CONFIG_DIR" != "/etc/arcxbt" ] \
+    && [ "${ARC_CONFIG_DIR%/.arcxbt}" = "$ARC_CONFIG_DIR" ] \
+    && [ ! -f "$ARC_CLI_STATE_ENV" ] \
+    && [ ! -f "$ARC_CLI_GATEWAY_JSON" ] \
+    && [ ! -f "$ARC_CLI_BITCOIN_CONF" ] \
+    && [ ! -f "${ARC_CLI_BIN_DIR}/arc-node" ]; then
+    _log_err "Refusing uninstall: ${ARC_CONFIG_DIR} does not appear to be an ArcXBT installation directory."
+    return 1
+  fi
 
   if [ "$purge_data" = "true" ] && [ "$assume_yes" != "true" ]; then
     if [ -t 0 ] && [ -t 1 ]; then

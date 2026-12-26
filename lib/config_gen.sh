@@ -283,10 +283,14 @@ arc_write_gateway_config() {
     modifiers_json="$(printf '{\n      "charity": {\n        "%s": 0.005,\n        "": 0.995\n      }\n    }' "$(_arc_json_escape "$charity_address")")"
   fi
 
-  admin_pw="$(_arc_gen_admin_password)" || return 1
-  if ! [[ "$admin_pw" =~ ^[0-9a-f]{48}$ ]]; then
-    printf 'Internal error: generated api.admin_password is not 48 lowercase hex characters.\n' >&2
-    return 1
+  if [ -n "${ARC_PRESERVE_ADMIN_PASSWORD:-}" ] && [[ "${ARC_PRESERVE_ADMIN_PASSWORD}" =~ ^[0-9a-fA-F]{48}$ ]]; then
+    admin_pw="$ARC_PRESERVE_ADMIN_PASSWORD"
+  else
+    admin_pw="$(_arc_gen_admin_password)" || return 1
+    if ! [[ "$admin_pw" =~ ^[0-9a-f]{48}$ ]]; then
+      printf 'Internal error: generated api.admin_password is not 48 lowercase hex characters.\n' >&2
+      return 1
+    fi
   fi
 
   out_dir="$(dirname "$output_path")"

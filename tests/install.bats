@@ -688,4 +688,70 @@ file_mode() {
   [ ! -e "${un_dir}/knots" ]
 }
 
+# --- Milestone M2 Security Hardening Regressions ---
+
+@test "arc-node: uninstall refuses /, \$HOME, relative paths, .. traversal, and non-ArcXBT dirs" {
+  local random_dir="${TEST_TMP}/unrelated-user-docs"
+  mkdir -p "${random_dir}/config"
+  printf 'precious\n' > "${random_dir}/config/notes.txt"
+
+  for bad_dir in "/" "$HOME" "." "relative/path" "${TEST_TMP}/../escape" "$random_dir"; do
+    ARC_SERVICE_NO_ACTIVATE=1 \
+      run "${REPO_ROOT}/bin/arc-node" --config-dir "$bad_dir" uninstall --purge-data --yes
+    [ "$status" -ne 0 ]
+  done
+
+  # Unrelated directory must remain untouched
+  [ -f "${random_dir}/config/notes.txt" ]
+}
+
+@test "service.sh: arc_configure_shell_path preserves 0600 mode and symlinked dotfiles" {
+  local dot_home="${TEST_TMP}/dot-home"
+  local dot_repo="${TEST_TMP}/dotfiles-repo"
+  mkdir -p "$dot_home" "$dot_repo"
+
+  printf '# private zshrc\n' > "${dot_repo}/zshrc"
+  chmod 0600 "${dot_repo}/zshrc"
+  ln -s "${dot_repo}/zshrc" "${dot_home}/.zshrc"
+
+  ARC_TEST_UNAME_S="Darwin" ARC_SHELL_HOME="$dot_home" arc_configure_shell_path "${dot_home}/.arcxbt/bin"
+
+  # Symlink must still be a symlink and target must keep 0600 permissions
+  [ -L "${dot_home}/.zshrc" ]
+  [ "$(file_mode "${dot_repo}/zshrc")" = "600" ]
+  grep -Fq "# Added by arc-node-installer" "${dot_repo}/zshrc"
+}
+
+@test "arc-node: switch-pool preserves api.admin_password when jq is unavailable" {
+  local nojq_dir="${TEST_TMP}/nojq-sp"
+  local nojq_bin="${TEST_TMP}/nojq-path"
+  mkdir -p "$nojq_bin"
+
+  ARC_SKIP_DOWNLOAD=1 ARC_SKIP_LOCAL_SYMLINK=1 \
+    bash "${REPO_ROOT}/install.sh" --non-interactive --no-launch \
+      --pool-mode pool --pool-pubkey "$VALID_PUBKEY" \
+      --config-dir "$nojq_dir" --address "$VALID_P2WPKH" --worker nojq-rig >/dev/null
+
+  local orig_pw
+  orig_pw="$(jq -r '.api.admin_password' "${nojq_dir}/config/datum_gateway_config.json")"
+
+  # Build a minimal PATH without jq (symlinking standard POSIX tools)
+  local tool
+  for tool in bash sh awk sed grep tr rm mv cp chmod mkdir mktemp dirname basename cat stat uname openssl od dd; do
+    local tpath
+    tpath="$(command -v "$tool" 2>/dev/null || true)"
+    [ -n "$tpath" ] && ln -sf "$tpath" "${nojq_bin}/${tool}"
+  done
+
+  PATH="$nojq_bin" run "${nojq_dir}/bin/arc-node" --config-dir "$nojq_dir" switch-pool solo --no-restart
+  [ "$status" -eq 0 ]
+  jq -e --arg pw "$orig_pw" '
+    .datum.pooled_mining_only == false and
+    .api.admin_password == $pw and
+    .api.listen_addr == "127.0.0.1" and
+    .api.miner_listen_addr == "127.0.0.1"
+  ' "${nojq_dir}/config/datum_gateway_config.json" >/dev/null
+}
+
+
 

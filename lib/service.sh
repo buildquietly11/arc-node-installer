@@ -530,16 +530,40 @@ _arc_append_path_block() {
   local rc_file="$1"
   local bin_dir="$2"
   local marker="# Added by arc-node-installer"
-  local rc_dir tmp_path path_line
+  local target_file rc_dir tmp_path path_line orig_mode dir link_t
 
   _arc_svc_reject_cntrl "rc_file" "$rc_file" || return 1
   _arc_svc_reject_cntrl "bin_dir" "$bin_dir" || return 1
 
-  if [ -f "$rc_file" ] && grep -Fq "$marker" "$rc_file" 2>/dev/null; then
+  # Follow symlinks without GNU readlink -f so dotfiles managers (stow/chezmoi) stay intact.
+  target_file="$rc_file"
+  local hops=0
+  while [ -L "$target_file" ] && [ "$hops" -lt 16 ]; do
+    dir="$(CDPATH='' cd -- "$(dirname -- "$target_file")" && pwd -P)"
+    link_t="$(readlink "$target_file" 2>/dev/null || true)"
+    [ -n "$link_t" ] || break
+    case "$link_t" in
+      /*) target_file="$link_t" ;;
+      *) target_file="${dir}/${link_t}" ;;
+    esac
+    hops=$(( hops + 1 ))
+  done
+  _arc_svc_reject_cntrl "rc_target" "$target_file" || return 1
+
+  if [ -f "$target_file" ] && grep -Fq "$marker" "$target_file" 2>/dev/null; then
     return 0
   fi
 
-  rc_dir="$(dirname "$rc_file")"
+  orig_mode="0644"
+  if [ -f "$target_file" ]; then
+    orig_mode="$(stat -c '%a' "$target_file" 2>/dev/null || stat -f '%Lp' "$target_file" 2>/dev/null || printf '0644')"
+    case "$orig_mode" in
+      [0-7][0-7][0-7]|[0-7][0-7][0-7][0-7]) ;;
+      *) orig_mode="0644" ;;
+    esac
+  fi
+
+  rc_dir="$(dirname "$target_file")"
   mkdir -p "$rc_dir" || return 1
   tmp_path="$(_arc_svc_mktemp_in "$rc_dir")" || return 1
 
@@ -552,8 +576,8 @@ _arc_append_path_block() {
   fi
 
   (
-    if [ -f "$rc_file" ]; then
-      cat "$rc_file" > "$tmp_path" || exit 1
+    if [ -f "$target_file" ]; then
+      cat "$target_file" > "$tmp_path" || exit 1
     fi
     {
       printf '\n%s\n' "$marker"
@@ -564,8 +588,8 @@ _arc_append_path_block() {
     return 1
   }
 
-  chmod 0644 "$tmp_path"
-  mv -f "$tmp_path" "$rc_file"
+  chmod "$orig_mode" "$tmp_path"
+  mv -f "$tmp_path" "$target_file"
   return 0
 }
 
@@ -703,10 +727,8 @@ EOF_VPS_TARGETS
           ;;
         restart)
           if [ "${ARC_SERVICE_NO_ACTIVATE:-0}" != "1" ] && command -v launchctl >/dev/null 2>&1; then
-            launchctl kickstart -k "gui/${uid}/${label}" 2>/dev/null || {
-              launchctl bootout "gui/${uid}/${label}" >/dev/null 2>&1 || true
-              launchctl bootstrap "gui/${uid}" "$plist_path"
-            }
+            launchctl kickstart -k "gui/${uid}/${label}" 2>/dev/null || \
+              _arc_launchd_rebootstrap "$uid" "$label" "$plist_path"
           fi
           ;;
         status)

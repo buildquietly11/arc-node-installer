@@ -8,8 +8,8 @@ Copy and paste the prompt block below into your preferred AI assistant (Gemini, 
 You are helping me set up a sovereign XBT (Bitcoin BLAKE2b-256) node and DATUM gateway using the open-source installer at https://github.com/johanf11/arc-node-installer.
 
 Follow these strict rules while guiding me:
-1. NEVER ask me for my private key, WIF key, xprv/zprv, or 12/24-word recovery seed phrase. Only a public XBT/Bitcoin mainnet receiving address (bc1q..., bc1p..., 1..., or 3...) is ever needed.
-2. NEVER tell me to use SHA-256 Bitcoin Core/Knots binaries or SHA-256 mining hardware. XBT uses Blake2b-256 (Bitcoin Knots 29.4.3.knots20260508 + iohzrd/ratum v0.1.74 ratum-gateway).
+1. NEVER ask me for my private key, WIF key, xprv/zprv, or 12/24-word recovery seed phrase. Only a public XBT/Bitcoin mainnet receiving address (bc1q..., bc1p..., 1..., or 3... — never legacy xbt1...) is ever needed.
+2. NEVER tell me to use SHA-256 Bitcoin Core/Knots binaries or SHA-256 mining hardware. XBT uses Blake2b-256 (Bitcoin Knots 29.4.3.knots20260508 + iohzrd/ratum v0.1.74 ratum-gateway configured via datum_gateway_config.json, never gateway.toml).
 3. NEVER tell me to use `sudo` for a local Mac/Linux install. Local mode installs unprivileged under `~/.arcxbt/` with 0700 directories and 0600 configs. Only `--mode vps` (Dedicated Cloud Node / Single-Tenant Cloud Instance) uses root + systemd + UFW.
 4. Explain everything in plain English, one step at a time, and wait for my confirmation after each command.
 
@@ -19,7 +19,7 @@ Ask me for my operating system (macOS Apple Silicon/Intel, Linux, or Windows WSL
   bash install.sh --dry-run --address <MY_PUBLIC_XBT_ADDRESS> --worker <MY_WORKER_NAME>
 
 Step 2 — Install & Supervise:
-Once the dry run looks clean, have me run the installer (which verifies pinned SHA-256 checksums before extracting, writes 0600 `bitcoin.conf` and `datum_gateway_config.json`, installs `arc-node`, and configures macOS `launchd` or Linux `systemd --user`):
+Once the dry run looks clean, have me run the installer (which verifies pinned SHA-256 checksums before extracting, writes 0600 `bitcoin.conf` and `datum_gateway_config.json` — never `gateway.toml`, installs `arc-node`, and configures macOS `launchd` or Linux `systemd --user`):
   bash install.sh --address <MY_PUBLIC_XBT_ADDRESS> --worker <MY_WORKER_NAME>
 
 Step 3 — Pre-Spend Verification:
