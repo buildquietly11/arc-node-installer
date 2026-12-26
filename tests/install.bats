@@ -15,6 +15,10 @@ setup() {
   . "${REPO_ROOT}/lib/config_gen.sh"
   # shellcheck source=lib/service.sh
   . "${REPO_ROOT}/lib/service.sh"
+  # shellcheck source=lib/tunnel.sh
+  . "${REPO_ROOT}/lib/tunnel.sh"
+  # shellcheck source=lib/status_push.sh
+  . "${REPO_ROOT}/lib/status_push.sh"
 
   VALID_P2WPKH="bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4"
   VALID_P2WSH="bc1qrp33g0q5c5txsp9arysrx4k6zdkfs4nce4xj0gdcccefvpysxf3qccfmv3"
@@ -752,6 +756,365 @@ file_mode() {
     .api.miner_listen_addr == "127.0.0.1"
   ' "${nojq_dir}/config/datum_gateway_config.json" >/dev/null
 }
+
+# --- Milestone M3: lib/status_push.sh (ADR-009) ---
+
+@test "status_push.sh: arc_gen_pair_code uses unambiguous ARC-XXXX alphabet and arc_gen_status_token returns 48 hex" {
+  local i code tok
+  for i in 1 2 3 4 5; do
+    code="$(arc_gen_pair_code)"
+    [[ "$code" =~ ^ARC-[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{4}$ ]]
+    # Must never contain ambiguous characters 0, O, 1, I
+    [[ "$code" != *0* ]]
+    [[ "$code" != *O* ]]
+    [[ "$code" != *1* ]]
+    [[ "$code" != *I* ]]
+  done
+
+  tok="$(arc_gen_status_token)"
+  [[ "$tok" =~ ^[0-9a-f]{48}$ ]]
+}
+
+@test "status_push.sh: arc_build_status_payload enforces strict zero-secret allowlist and strips private IPs" {
+  local canary_token="abcdef0123456789abcdef0123456789abcdef0123456789"
+  local canary_pw="998877665544332211009988776655443322110099887766"
+  local canary_wif="5HueCGU8rMjxEXxiPuD5BDku4MkFqeZyd4dZ1jvhTVqvbTLvyTJ"
+  local canary_cookie="/Users/alice/.arcxbt/knots/.cookie"
+  local canary_conf="/Users/alice/.arcxbt/knots/bitcoin.conf"
+
+  local payload
+  payload="$(
+    ARC_NODE_PAIR_CODE="ARC-7K2M" \
+    ARC_NODE_STATUS_TOKEN="$canary_token" \
+    ARC_PRESERVE_ADMIN_PASSWORD="$canary_pw" \
+    ARC_COOKIE_FILE="$canary_cookie" \
+    ARC_CONFIG_DIR="/Users/alice/.arcxbt" \
+    ARC_SUBMITBLOCKS_DIR="/Users/alice/.arcxbt/logs/submitted_blocks" \
+    ARC_GATEWAY_LOG_FILE="/Users/alice/.arcxbt/logs/ratum-gateway.log" \
+    ARC_SECRET_WIF="$canary_wif" \
+    ARC_BITCOIN_CONF="$canary_conf" \
+    ARC_ADDRESS="$VALID_P2WPKH" \
+    ARC_WORKER="m4-macbook" \
+    ARC_MODE="local" \
+    ARC_POOL_MODE="pool" \
+    ARC_POOL_HOST="datum.arcxbt.com" \
+    ARC_POOL_PORT="23335" \
+    ARC_HASH_TIER="small" \
+    ARC_MRR_PASSWORD_HINT="d=232830" \
+    ARC_TUNNEL_MODE="custom" \
+    ARC_TUNNEL_ENDPOINT="192.168.1.50:23334" \
+    ARC_STATUS_NODE_RUNNING="true" \
+    ARC_STATUS_NODE_SYNCED="false" \
+    ARC_STATUS_NODE_PROGRESS_PCT="64.2" \
+    ARC_STATUS_NODE_TIP_HEIGHT="980120" \
+    ARC_STATUS_GW_RUNNING="true" \
+    ARC_STATUS_GW_POOL_CONNECTED="true" \
+    ARC_STATUS_STRATUM_READY="true" \
+    ARC_STATUS_UPDATED_AT="2026-12-26T21:14:00Z" \
+      arc_build_status_payload
+  )"
+
+  # Must be valid JSON matching ADR-009 §4.4 schema, with private LAN IP redacted to null
+  printf '%s' "$payload" | jq -e --arg addr "$VALID_P2WPKH" '
+    .pair_code == "ARC-7K2M" and
+    .miner_address == $addr and
+    .worker_name == "m4-macbook" and
+    .node.running == true and
+    .node.synced == false and
+    .node.progress_pct == 64.2 and
+    .node.tip_height == 980120 and
+    .node.mode == "local" and
+    .gateway.running == true and
+    .gateway.pool_connected == true and
+    .gateway.pool_host == "datum.arcxbt.com" and
+    .gateway.pool_port == 23335 and
+    .stratum.ready == true and
+    .stratum.reachability == "tunnel" and
+    .stratum.public_host == null and
+    .stratum.public_port == null and
+    .stratum.hash_tier == "small" and
+    .stratum.password_hint == "d=232830" and
+    .error_code == null and
+    .updated_at == "2026-12-26T21:14:00Z"
+  ' >/dev/null
+
+  # Assert ZERO secrets, local paths, or private IPs appear anywhere in the payload
+  [[ "$payload" != *"$canary_token"* ]]
+  [[ "$payload" != *"$canary_pw"* ]]
+  [[ "$payload" != *"$canary_wif"* ]]
+  [[ "$payload" != *".cookie"* ]]
+  [[ "$payload" != *"admin_password"* ]]
+  [[ "$payload" != *"bitcoin.conf"* ]]
+  [[ "$payload" != *"/Users/"* ]]
+  [[ "$payload" != *"/home/"* ]]
+  [[ "$payload" != *"192.168.1.50"* ]]
+}
+
+@test "status_push.sh: arc_push_node_status uses HTTPS + bearer config file, is non-fatal offline, and no-ops under --no-telemetry" {
+  local mock_curl="${TEST_TMP}/mock-curl"
+  local log_args="${TEST_TMP}/curl-args.log"
+  local log_hdr="${TEST_TMP}/curl-hdr.log"
+  local log_body="${TEST_TMP}/curl-body.json"
+  local tok="11223344556677889900aabbccddeeff1122334455667788"
+
+  cat > "$mock_curl" <<'EOF_MOCK_CURL'
+#!/usr/bin/env bash
+printf '%s\n' "$@" >> "$ARC_MOCK_ARGS_LOG"
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -K)
+      cat "$2" > "$ARC_MOCK_HDR_LOG"
+      shift 2 ;;
+    *)
+      shift ;;
+  esac
+done
+cat > "$ARC_MOCK_BODY_LOG"
+exit "${ARC_MOCK_CURL_EXIT:-0}"
+EOF_MOCK_CURL
+  chmod 0755 "$mock_curl"
+
+  # 1. --no-telemetry sends ZERO requests
+  ARC_TELEMETRY_DISABLED="true" \
+  ARC_NODE_PAIR_CODE="ARC-7K2M" \
+  ARC_NODE_STATUS_TOKEN="$tok" \
+  ARC_ADDRESS="$VALID_P2WPKH" \
+  ARC_WORKER="m4-macbook" \
+  ARC_TEST_CURL_BIN="$mock_curl" \
+  ARC_MOCK_ARGS_LOG="$log_args" \
+  ARC_MOCK_HDR_LOG="$log_hdr" \
+  ARC_MOCK_BODY_LOG="$log_body" \
+    run arc_push_node_status "https://pool-server.vercel.app"
+  [ "$status" -eq 0 ]
+  [ ! -e "$log_args" ]
+
+  # 2. Normal push sends HTTPS POST with token in -K file (never in argv or stdout)
+  ARC_TELEMETRY_DISABLED="false" \
+  ARC_DRY_RUN="false" \
+  ARC_NODE_PAIR_CODE="ARC-7K2M" \
+  ARC_NODE_STATUS_TOKEN="$tok" \
+  ARC_ADDRESS="$VALID_P2WPKH" \
+  ARC_WORKER="m4-macbook" \
+  ARC_TEST_CURL_BIN="$mock_curl" \
+  ARC_MOCK_ARGS_LOG="$log_args" \
+  ARC_MOCK_HDR_LOG="$log_hdr" \
+  ARC_MOCK_BODY_LOG="$log_body" \
+    run arc_push_node_status "https://pool-server.vercel.app"
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"$tok"* ]]
+  [ -f "$log_args" ]
+  grep -Fq -- "--proto" "$log_args"
+  grep -Fq -- "=https" "$log_args"
+  grep -Fq -- "https://pool-server.vercel.app/api/node-status" "$log_args"
+  ! grep -Fq "$tok" "$log_args"
+  grep -Fq "Authorization: Bearer ${tok}" "$log_hdr"
+  jq -e '.pair_code == "ARC-7K2M"' "$log_body" >/dev/null
+
+  # 3. Non-fatal on offline / curl error (exit 28)
+  ARC_TELEMETRY_DISABLED="false" \
+  ARC_DRY_RUN="false" \
+  ARC_NODE_PAIR_CODE="ARC-7K2M" \
+  ARC_NODE_STATUS_TOKEN="$tok" \
+  ARC_ADDRESS="$VALID_P2WPKH" \
+  ARC_WORKER="m4-macbook" \
+  ARC_TEST_CURL_BIN="$mock_curl" \
+  ARC_MOCK_CURL_EXIT="28" \
+  ARC_MOCK_ARGS_LOG="$log_args" \
+  ARC_MOCK_HDR_LOG="$log_hdr" \
+  ARC_MOCK_BODY_LOG="$log_body" \
+    run arc_push_node_status "https://pool-server.vercel.app"
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"$tok"* ]]
+}
+
+@test "status_push.sh: arc_open_dashboard_url gates browser launch on dry-run, non-interactive, and --no-browser" {
+  local mock_open="${TEST_TMP}/mock-open"
+  local open_log="${TEST_TMP}/open.log"
+  cat > "$mock_open" <<EOF_OPEN
+#!/usr/bin/env bash
+printf '%s\n' "\$1" >> "${open_log}"
+EOF_OPEN
+  chmod 0755 "$mock_open"
+
+  # Dry-run: prints URL, never opens browser
+  ARC_DRY_RUN="true" ARC_INTERACTIVE="true" ARC_TEST_BROWSER_CMD="$mock_open" \
+    run arc_open_dashboard_url "ARC-7K2M" "https://pool-server.vercel.app" "false"
+  [ "$status" -eq 0 ]
+  [ "$output" = "https://pool-server.vercel.app/my-node?code=ARC-7K2M" ]
+  [ ! -e "$open_log" ]
+
+  # --no-browser: prints URL, never opens browser
+  ARC_DRY_RUN="false" ARC_NO_BROWSER="true" ARC_INTERACTIVE="true" ARC_TEST_BROWSER_CMD="$mock_open" \
+    run arc_open_dashboard_url "ARC-7K2M" "https://pool-server.vercel.app" "false"
+  [ "$status" -eq 0 ]
+  [ ! -e "$open_log" ]
+
+  # --non-interactive: prints URL, never opens browser
+  ARC_DRY_RUN="false" ARC_NO_BROWSER="false" ARC_NON_INTERACTIVE="true" ARC_TEST_BROWSER_CMD="$mock_open" \
+    run arc_open_dashboard_url "ARC-7K2M" "https://pool-server.vercel.app" "false"
+  [ "$status" -eq 0 ]
+  [ ! -e "$open_log" ]
+
+  # Explicit force_open=true (arc-node link --open): opens browser
+  ARC_DRY_RUN="false" ARC_NO_BROWSER="false" ARC_NON_INTERACTIVE="false" ARC_TEST_BROWSER_CMD="$mock_open" \
+    arc_open_dashboard_url "ARC-7K2M" "https://pool-server.vercel.app" "true" >/dev/null
+  sleep 0.2
+  [ -f "$open_log" ]
+  grep -Fq "https://pool-server.vercel.app/my-node?code=ARC-7K2M" "$open_log"
+}
+
+@test "status_push.sh: _arc_json_escape and arc_build_status_payload work under shopt -s compat32" {
+  run bash -c '
+    set -euo pipefail
+    shopt -s compat32
+    source "$1"
+    raw=$'\''m4\\mac"rig\t1'\''
+    ARC_NODE_PAIR_CODE="ARC-9Z4P" \
+    ARC_ADDRESS="bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4" \
+    ARC_WORKER="$raw" \
+    ARC_STATUS_PUBLIC_HOST="ingress.arcxbt.com" \
+    ARC_STATUS_PUBLIC_PORT="31422" \
+    ARC_TUNNEL_MODE="auto" \
+      payload="$(arc_build_status_payload)"
+    printf "%s" "$payload" | jq -e --arg w "$raw" ".worker_name == \$w and .stratum.public_host == \"ingress.arcxbt.com\" and .stratum.public_port == 31422" >/dev/null
+  ' _ "${REPO_ROOT}/lib/status_push.sh"
+  [ "$status" -eq 0 ]
+}
+
+# --- Milestone M3: lib/tunnel.sh ---
+
+@test "tunnel.sh: arc_configure_tunnel handles auto (0600 tunnel.conf), custom, and none" {
+  local tun_dir="${TEST_TMP}/tun-cfg"
+
+  ARC_DRY_RUN="false" arc_configure_tunnel "auto" "" "$tun_dir" "${tun_dir}/bin"
+  [ "$ARC_TUNNEL_MODE" = "auto" ]
+  [ -f "${tun_dir}/config/tunnel.conf" ]
+  [ "$(file_mode "${tun_dir}/config/tunnel.conf")" = "600" ]
+  grep -Fq "relay_host=ingress.arcxbt.com" "${tun_dir}/config/tunnel.conf"
+  grep -Fq "local_host=127.0.0.1" "${tun_dir}/config/tunnel.conf"
+
+  arc_configure_tunnel "custom" "stratum.example.com:23334" "$tun_dir" "${tun_dir}/bin"
+  [ "$ARC_TUNNEL_MODE" = "custom" ]
+  [ "$ARC_TUNNEL_ENDPOINT" = "stratum.example.com:23334" ]
+
+  run arc_configure_tunnel "custom" "bad-endpoint-no-port" "$tun_dir" "${tun_dir}/bin"
+  [ "$status" -ne 0 ]
+
+  arc_configure_tunnel "none" "" "$tun_dir" "${tun_dir}/bin"
+  [ "$ARC_TUNNEL_MODE" = "none" ]
+  [ -z "$ARC_TUNNEL_ENDPOINT" ]
+}
+
+@test "tunnel.sh: arc_probe_stratum_local succeeds against mock mining.subscribe responder and fails on closed port" {
+  # Pick an ephemeral high port and launch a one-shot mock Stratum responder via nc.
+  local port=38471
+  (
+    if [ "$(uname -s)" = "Darwin" ]; then
+      printf '{"id":1,"result":[[["mining.notify","1"]],"deadbeef",4],"error":null}\n' \
+        | nc -l "$port" >/dev/null 2>&1 || true
+    else
+      printf '{"id":1,"result":[[["mining.notify","1"]],"deadbeef",4],"error":null}\n' \
+        | nc -l -p "$port" -q 1 >/dev/null 2>&1 || true
+    fi
+  ) &
+  local srv_pid=$!
+  sleep 0.2
+
+  run arc_probe_stratum_local "127.0.0.1" "$port" 2
+  wait "$srv_pid" 2>/dev/null || true
+  [ "$status" -eq 0 ]
+
+  # Closed port must fail cleanly
+  run arc_probe_stratum_local "127.0.0.1" 38479 1
+  [ "$status" -ne 0 ]
+}
+
+@test "tunnel.sh: arc_probe_tcp_external rejects private/loopback IPs and validates HTTPS probe endpoint" {
+  run arc_probe_tcp_external "127.0.0.1" "23334"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"private/loopback"* ]]
+
+  run arc_probe_tcp_external "192.168.1.25" "23334"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"private/loopback"* ]]
+
+  local mock_curl="${TEST_TMP}/mock-probe-curl"
+  cat > "$mock_curl" <<'EOF_PROBE_CURL'
+#!/usr/bin/env bash
+printf '{"reachable":true}\n'
+EOF_PROBE_CURL
+  chmod 0755 "$mock_curl"
+
+  ARC_TEST_CURL_BIN="$mock_curl" \
+    run arc_probe_tcp_external "203.0.113.10" "23334" "https://pool-server.vercel.app/api/probe-tcp" 3
+  [ "$status" -eq 0 ]
+
+  # Non-HTTPS probe_url must be rejected
+  ARC_TEST_CURL_BIN="$mock_curl" \
+    run arc_probe_tcp_external "203.0.113.10" "23334" "http://insecure.example/probe" 3
+  [ "$status" -ne 0 ]
+}
+
+# --- Milestone M3: install.sh & arc-node link / watch ---
+
+@test "install.sh & arc-node: paired link, --no-telemetry, and watch --once work without leaking status token" {
+  local m3_dir="${TEST_TMP}/m3-node"
+  local m3_notel="${TEST_TMP}/m3-notel"
+  local mock_curl="${TEST_TMP}/m3-curl"
+  local curl_log="${TEST_TMP}/m3-curl.log"
+
+  cat > "$mock_curl" <<'EOF_M3_CURL'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$ARC_M3_CURL_LOG"
+printf '{"valid_shares":12,"hashrate_ths":98.4}\n'
+EOF_M3_CURL
+  chmod 0755 "$mock_curl"
+
+  # 1. Install with telemetry enabled (--no-launch, --no-browser): saves 0600 state.env with ARC-XXXX & 48-hex token, never prints token
+  ARC_SKIP_DOWNLOAD=1 ARC_SKIP_LOCAL_SYMLINK=1 \
+    run bash "${REPO_ROOT}/install.sh" --non-interactive --no-launch --no-browser \
+      --pool-mode solo --config-dir "$m3_dir" --address "$VALID_P2WPKH" --worker m3-rig
+  [ "$status" -eq 0 ]
+  [ "$(file_mode "${m3_dir}/config/state.env")" = "600" ]
+  [[ "$output" == *"/my-node?code=ARC-"* ]]
+
+  local saved_tok
+  saved_tok="$(awk -F"'" '/^ARC_NODE_STATUS_TOKEN=/ {print $2}' "${m3_dir}/config/state.env")"
+  [[ "$saved_tok" =~ ^[0-9a-f]{48}$ ]]
+  [[ "$output" != *"$saved_tok"* ]]
+
+  # 2. arc-node link prints paired URL and pushes heartbeat without leaking token
+  ARC_TEST_CURL_BIN="$mock_curl" ARC_M3_CURL_LOG="$curl_log" \
+    run "${m3_dir}/bin/arc-node" --config-dir "$m3_dir" link
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"https://pool-server.vercel.app/my-node?code=ARC-"* ]]
+  [[ "$output" != *"$saved_tok"* ]]
+  grep -Fq "/api/node-status" "$curl_log"
+
+  # 3. arc-node watch --once polls stats and prints share summary
+  ARC_TEST_CURL_BIN="$mock_curl" ARC_M3_CURL_LOG="$curl_log" \
+    run "${m3_dir}/bin/arc-node" --config-dir "$m3_dir" watch --once
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"valid_shares=12"* ]]
+  [[ "$output" == *"25,920 blocks"* ]]
+  [[ "$output" != *"$saved_tok"* ]]
+
+  # 4. Install with --no-telemetry disables pairing and sends ZERO status push requests
+  rm -f "$curl_log"
+  ARC_SKIP_DOWNLOAD=1 ARC_SKIP_LOCAL_SYMLINK=1 \
+    run bash "${REPO_ROOT}/install.sh" --non-interactive --no-launch --no-telemetry \
+      --pool-mode solo --config-dir "$m3_notel" --address "$VALID_P2WPKH" --worker notel-rig
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"/my-node?code="* ]]
+  grep -Fq "ARC_TELEMETRY_DISABLED='true'" "${m3_notel}/config/state.env"
+
+  ARC_TEST_CURL_BIN="$mock_curl" ARC_M3_CURL_LOG="$curl_log" \
+    run "${m3_notel}/bin/arc-node" --config-dir "$m3_notel" link
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"telemetry is disabled"* ]]
+  [ ! -e "$curl_log" ]
+}
+
 
 
 

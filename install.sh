@@ -18,6 +18,10 @@ SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)"
 . "${SCRIPT_DIR}/lib/config_gen.sh"
 # shellcheck source=lib/service.sh
 . "${SCRIPT_DIR}/lib/service.sh"
+# shellcheck source=lib/tunnel.sh
+. "${SCRIPT_DIR}/lib/tunnel.sh"
+# shellcheck source=lib/status_push.sh
+. "${SCRIPT_DIR}/lib/status_push.sh"
 # --- END LIB SOURCES ---
 
 # ANSI helpers — cleanly degrade when NO_COLOR=1 or stdout is non-interactive.
@@ -84,6 +88,8 @@ Options:
   --config-dir <path>               Default: ~/.arcxbt (local) or /etc/arcxbt (vps)
   --prune-mb <mb>                   Override prune cap (0 = full node; min 550 if > 0)
   --allow-legacy-xbt-prefix         Test/migration flag only (accepts xbt1... mock)
+  --no-telemetry                    Disable outbound paired status heartbeat (ADR-009)
+  --no-browser                      Print paired Vercel URL without auto-opening browser
   --skip-download                   Write configs without downloading runtime binaries
   --no-launch                       Write configs/install binaries without starting services
   --dry-run                         Validate inputs & print planned actions (no writes)
@@ -121,8 +127,13 @@ _print_economics_and_card() {
     display_host="$(arc_detect_lan_ip)"
     display_port="$ARC_STRATUM_LISTEN_PORT"
   elif [ "$ARC_HASH_SOURCE" = "spot-hash" ] && [ "$ARC_TUNNEL_MODE" = "auto" ]; then
-    display_host="<outbound-bridge-pending-m3>"
-    display_port="<assigned-port>"
+    if [ -n "$ARC_TUNNEL_ENDPOINT" ]; then
+      display_host="${ARC_TUNNEL_ENDPOINT%:*}"
+      display_port="${ARC_TUNNEL_ENDPOINT##*:}"
+    else
+      display_host="${ARC_DEFAULT_TUNNEL_RELAY_HOST:-ingress.arcxbt.com}"
+      display_port="<assigned-port>"
+    fi
   elif [ "$ARC_MODE" = "vps" ]; then
     display_host="<your-vps-public-ip>"
     display_port="$ARC_STRATUM_LISTEN_PORT"
@@ -135,6 +146,14 @@ _print_economics_and_card() {
     worker_suffix="~charity"
   fi
   display_worker="${ARC_ADDRESS}.${ARC_WORKER}${worker_suffix}"
+
+  local paired_section=""
+  if [ "${ARC_TELEMETRY_DISABLED:-false}" != "true" ] && [ -n "${ARC_NODE_PAIR_CODE:-}" ]; then
+    paired_section="  PAIRED 4-LIGHT NODE DASHBOARD (Code: ${ARC_NODE_PAIR_CODE}):
+    ${ARC_DASHBOARD_URL%/}/my-node?code=${ARC_NODE_PAIR_CODE}
+
+"
+  fi
 
   cat <<EOF_CARD
 
@@ -161,8 +180,8 @@ _print_economics_and_card() {
     Password    : ${ARC_MRR_PASSWORD_HINT}
   ---------------------------------------------------------------------------
 
-  DASHBOARD LINK:
-    ${ARC_DASHBOARD_URL}/?miner=${ARC_ADDRESS}
+${paired_section}  DASHBOARD LINK:
+    ${ARC_DASHBOARD_URL%/}/?miner=${ARC_ADDRESS}
 ================================================================================
 EOF_CARD
 }
@@ -296,6 +315,8 @@ main() {
   local config_dir=""
   local prune_mb=""
   local allow_legacy_xbt="false"
+  local no_telemetry="false"
+  local no_browser="false"
   local skip_download="${ARC_SKIP_DOWNLOAD:-0}"
   local no_launch="false"
   local dry_run="false"
@@ -358,6 +379,10 @@ main() {
         prune_mb="$2"; shift 2 ;;
       --allow-legacy-xbt-prefix)
         allow_legacy_xbt="true"; shift ;;
+      --no-telemetry)
+        no_telemetry="true"; shift ;;
+      --no-browser)
+        no_browser="true"; shift ;;
       --skip-download)
         skip_download="1"; shift ;;
       --no-launch)
@@ -623,6 +648,15 @@ main() {
     pool_host=""
   fi
 
+  local pair_code=""
+  local status_token=""
+  if [ "$no_telemetry" != "true" ]; then
+    pair_code="$(arc_gen_pair_code)" || return 1
+    if [ "$dry_run" != "true" ]; then
+      status_token="$(arc_gen_status_token)" || return 1
+    fi
+  fi
+
   export ARC_MODE="$mode"
   export ARC_ADDRESS="$address"
   export ARC_ADDRESS_TYPE="$addr_type"
@@ -644,6 +678,12 @@ main() {
   export ARC_COOKIE_FILE="${knots_dir}/.cookie"
   export ARC_SUBMITBLOCKS_DIR="${logs_dir}/submitted_blocks"
   export ARC_GATEWAY_LOG_FILE="${logs_dir}/ratum-gateway.log"
+  export ARC_NODE_PAIR_CODE="$pair_code"
+  export ARC_NODE_STATUS_TOKEN="$status_token"
+  export ARC_TELEMETRY_DISABLED="$no_telemetry"
+  export ARC_NO_BROWSER="$no_browser"
+  export ARC_NON_INTERACTIVE="$non_interactive"
+  export ARC_INTERACTIVE="$interactive"
 
   if [ "$mode" = "vps" ] && [ "$(id -u)" -ne 0 ]; then
     if [ "$dry_run" = "true" ]; then
@@ -666,6 +706,7 @@ $ratum_line
 EOF_RATUM
 
   if [ "$dry_run" = "true" ]; then
+    arc_configure_tunnel "$tunnel_mode" "$tunnel_endpoint" "$config_dir" "$bin_dir" || return 1
     _log_info "Dry Run Plan (no files or directories will be created or modified)"
     printf '  Mode / Profile     : %s / %s\n' "$ARC_MODE" "$ARC_PROFILE_NAME"
     printf '  Knots Tuning       : prune=%sMB dbcache=%sMB par=%s maxmempool=%sMB txindex=%s\n' \
@@ -679,6 +720,9 @@ EOF_RATUM
     printf '  Charity Split      : %s\n' "$ARC_ENABLE_CHARITY_SPLIT"
     printf '  Reachability       : tunnel=%s · stratum=%s:%s\n' \
       "$ARC_TUNNEL_MODE" "$ARC_STRATUM_LISTEN_ADDR" "$ARC_STRATUM_LISTEN_PORT"
+    printf '  Paired Telemetry   : %s%s\n' \
+      "$([ "$no_telemetry" = "true" ] && printf 'disabled (--no-telemetry)' || printf 'enabled')" \
+      "${pair_code:+ (code=${pair_code})}"
     printf '  Loopback APIs      : RPC 127.0.0.1:8332 · Admin 127.0.0.1:7152 · Miner 127.0.0.1:8000\n'
     printf '\n'
     _log_info "Pinned Verified Binaries (${ARC_OS}/${ARC_ARCH})"
@@ -713,6 +757,7 @@ EOF_RATUM
     mv -f "$pools_tmp" "${gateway_cfg_dir}/pools.json" || { rm -f "$pools_tmp"; return 1; }
   fi
 
+  arc_configure_tunnel "$tunnel_mode" "$tunnel_endpoint" "$config_dir" "$bin_dir" || return 1
   arc_write_bitcoin_conf "${knots_dir}/bitcoin.conf" || return 1
   arc_write_gateway_config "${gateway_cfg_dir}/datum_gateway_config.json" || return 1
   arc_write_state_env "${gateway_cfg_dir}/state.env" || return 1
@@ -793,8 +838,34 @@ EOF_RATUM
       arc_configure_shell_path "$bin_dir" || _log_warn "Could not update shell PATH rc files automatically."
     fi
     _log_ok "Supervised services installed and started."
+
+    local stratum_ok="false"
+    if [ "${ARC_SERVICE_NO_ACTIVATE:-0}" != "1" ]; then
+      if arc_probe_stratum_local "127.0.0.1" "$ARC_STRATUM_LISTEN_PORT" 2 >/dev/null 2>&1; then
+        stratum_ok="true"
+      fi
+      if [ "$tunnel_mode" = "custom" ] && [ -n "$tunnel_endpoint" ]; then
+        local ext_host="${tunnel_endpoint%:*}"
+        local ext_port="${tunnel_endpoint##*:}"
+        if ! arc_probe_tcp_external "$ext_host" "$ext_port" "" 4 >/dev/null 2>&1; then
+          _log_warn "External TCP probe to ${tunnel_endpoint} did not succeed yet; verify port forwarding before renting spot hash."
+        fi
+      fi
+    fi
+
+    if [ "$no_telemetry" != "true" ] && [ -n "$pair_code" ]; then
+      ARC_STATUS_NODE_RUNNING="true" \
+      ARC_STATUS_GW_RUNNING="true" \
+      ARC_STATUS_STRATUM_READY="$stratum_ok" \
+        arc_push_node_status "$ARC_DASHBOARD_URL" || true
+      printf '\nPaired 4-Light Node Dashboard:\n  '
+      arc_open_dashboard_url "$pair_code" "$ARC_DASHBOARD_URL" "false"
+    fi
+
     printf '\nDay-2 management commands:\n'
     printf '  arc-node status\n'
+    printf '  arc-node link --open\n'
+    printf '  arc-node watch\n'
     printf '  arc-node verify --mode live\n'
     printf '  arc-node rental-card\n'
     printf '  arc-node logs gateway\n\n'

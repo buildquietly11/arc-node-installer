@@ -430,6 +430,9 @@ arc_write_state_env() {
       printf 'ARC_RATUM_VERSION=%s\n' "$(_arc_sh_quote "${ARC_RATUM_VERSION:-0.1.74}")"
       printf 'ARC_PROFILE_NAME=%s\n' "$(_arc_sh_quote "${ARC_PROFILE_NAME:-}")"
       printf 'ARC_PRUNE_MB=%s\n' "$(_arc_sh_quote "${ARC_PRUNE_MB:-5500}")"
+      printf 'ARC_NODE_PAIR_CODE=%s\n' "$(_arc_sh_quote "${ARC_NODE_PAIR_CODE:-}")"
+      printf 'ARC_NODE_STATUS_TOKEN=%s\n' "$(_arc_sh_quote "${ARC_NODE_STATUS_TOKEN:-}")"
+      printf 'ARC_TELEMETRY_DISABLED=%s\n' "$(_arc_sh_quote "${ARC_TELEMETRY_DISABLED:-false}")"
     } > "$tmp_path"
   ) || {
     rm -f "$tmp_path"

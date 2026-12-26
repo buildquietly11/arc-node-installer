@@ -90,6 +90,14 @@ _arc_load_libs() {
   . "${lib_dir}/config_gen.sh"
   # shellcheck source=lib/service.sh
   . "${lib_dir}/service.sh"
+  if [ -f "${lib_dir}/tunnel.sh" ]; then
+    # shellcheck source=lib/tunnel.sh
+    . "${lib_dir}/tunnel.sh"
+  fi
+  if [ -f "${lib_dir}/status_push.sh" ]; then
+    # shellcheck source=lib/status_push.sh
+    . "${lib_dir}/status_push.sh"
+  fi
   return 0
 }
 
@@ -239,6 +247,9 @@ _arc_load_state_env() {
       ARC_RATUM_VERSION) ARC_RATUM_VERSION="$val" ;;
       ARC_PROFILE_NAME) ARC_PROFILE_NAME="$val" ;;
       ARC_PRUNE_MB) ARC_PRUNE_MB="$val" ;;
+      ARC_NODE_PAIR_CODE) ARC_NODE_PAIR_CODE="$val" ;;
+      ARC_NODE_STATUS_TOKEN) ARC_NODE_STATUS_TOKEN="$val" ;;
+      ARC_TELEMETRY_DISABLED) ARC_TELEMETRY_DISABLED="$val" ;;
       *) ;;
     esac
   done < "$state_file"
@@ -258,6 +269,9 @@ _arc_load_state_env() {
   ARC_TUNNEL_ENDPOINT="${ARC_TUNNEL_ENDPOINT:-}"
   ARC_ENABLE_CHARITY_SPLIT="${ARC_ENABLE_CHARITY_SPLIT:-false}"
   ARC_MRR_PASSWORD_HINT="${ARC_MRR_PASSWORD_HINT:-x}"
+  ARC_NODE_PAIR_CODE="${ARC_NODE_PAIR_CODE:-}"
+  ARC_NODE_STATUS_TOKEN="${ARC_NODE_STATUS_TOKEN:-}"
+  ARC_TELEMETRY_DISABLED="${ARC_TELEMETRY_DISABLED:-false}"
   return 0
 }
 
@@ -284,9 +298,12 @@ Usage:
 
 Commands:
   status                         One-screen node, gateway, pool, and sync summary
+  link [--open]                  Print paired Vercel 4-light GUI URL (and optionally open browser)
   rental-card                    Print Before-You-Rent benchmarks & Spot Hash Order Card
   verify [--mode live|mock] [--verbose]
                                  Run 5-stage sovereign node & gateway diagnostics
+  watch [--interval <sec>] [--once] [--no-push]
+                                 Poll local gateway + Vercel stats & push status heartbeat
   switch-pool <arc|convoy|solo|custom> [options]
                                  Switch pool target atomically (zero lock-in)
     --pool-host <host>           Pool hostname (required for custom)
@@ -348,10 +365,223 @@ cmd_status() {
   printf '  Tunnel Mode        : %s%s\n' "$ARC_TUNNEL_MODE" "${ARC_TUNNEL_ENDPOINT:+ ($ARC_TUNNEL_ENDPOINT)}"
   printf '  Knots RPC          : %s (height=%s, sync=%s)\n' "$knots_rpc" "$knots_height" "$knots_sync"
   printf '  Gateway API        : %s\n' "$gw_api"
-  printf '  Dashboard          : %s/?miner=%s\n' "$ARC_DASHBOARD_URL" "${ARC_ADDRESS:-}"
+  if [ "$ARC_TELEMETRY_DISABLED" != "true" ] && [ -n "$ARC_NODE_PAIR_CODE" ]; then
+    printf '  Paired Status GUI  : %s/my-node?code=%s\n' "${ARC_DASHBOARD_URL%/}" "$ARC_NODE_PAIR_CODE"
+  fi
+  printf '  Dashboard          : %s/?miner=%s\n' "${ARC_DASHBOARD_URL%/}" "${ARC_ADDRESS:-}"
   printf '\n%sSupervised Services:%s\n' "$_C_BOLD" "$_C_RESET"
   arc_service_action status all "$ARC_MODE" | sed 's/^/  /'
   printf '\n'
+  return 0
+}
+
+# Collect strictly non-sensitive local node/gateway/Stratum status and push via ADR-009.
+# Complete no-op when ARC_TELEMETRY_DISABLED=true.
+_arc_collect_and_push_status() {
+  if [ "${ARC_TELEMETRY_DISABLED:-false}" = "true" ]; then
+    return 0
+  fi
+  if ! type arc_push_node_status >/dev/null 2>&1; then
+    return 0
+  fi
+
+  local node_running="false"
+  local node_synced="false"
+  local node_progress="0"
+  local node_height="0"
+  local gw_running="false"
+  local gw_pool_connected="false"
+  local stratum_ready="false"
+  local error_code=""
+  local curl_bin="${ARC_TEST_CURL_BIN:-curl}"
+
+  if [ -x "${ARC_CLI_BIN_DIR}/bitcoin-cli" ] && [ -r "${ARC_CLI_KNOTS_DIR}/.cookie" ]; then
+    local rpc_json
+    rpc_json="$("${ARC_CLI_BIN_DIR}/bitcoin-cli" -conf="$ARC_CLI_BITCOIN_CONF" -datadir="$ARC_CLI_KNOTS_DIR" getblockchaininfo 2>/dev/null || true)"
+    if [ -n "$rpc_json" ]; then
+      node_running="true"
+      if command -v jq >/dev/null 2>&1; then
+        node_height="$(printf '%s' "$rpc_json" | jq -r '.blocks // 0' 2>/dev/null || printf '0')"
+        node_progress="$(printf '%s' "$rpc_json" | jq -r 'if .verificationprogress then ((.verificationprogress * 1000 | floor) / 10) else 0 end' 2>/dev/null || printf '0')"
+        local ibd
+        ibd="$(printf '%s' "$rpc_json" | jq -r '.initialblockdownload // true' 2>/dev/null || printf 'true')"
+        if [ "$ibd" = "false" ]; then
+          node_synced="true"
+        fi
+      fi
+    fi
+  fi
+
+  if command -v "$curl_bin" >/dev/null 2>&1; then
+    local gw_json
+    gw_json="$("$curl_bin" -fsS --max-time 2 http://127.0.0.1:7152/stats.json 2>/dev/null || true)"
+    if [ -n "$gw_json" ]; then
+      gw_running="true"
+      if [ "$ARC_POOL_MODE" = "solo" ]; then
+        gw_pool_connected="true"
+      elif printf '%s' "$gw_json" | grep -Eiq '"(pool_connected|datum_connected)"[[:space:]]*:[[:space:]]*true|"status"[[:space:]]*:[[:space:]]*"(ready|connected)"'; then
+        gw_pool_connected="true"
+      fi
+    fi
+  fi
+
+  if type arc_probe_stratum_local >/dev/null 2>&1; then
+    if arc_probe_stratum_local "127.0.0.1" "$ARC_STRATUM_LISTEN_PORT" 2 >/dev/null 2>&1; then
+      stratum_ready="true"
+    fi
+  fi
+
+  if [ "$node_running" != "true" ]; then
+    error_code="KNOTS_OFFLINE"
+  elif [ "$gw_running" != "true" ]; then
+    error_code="GATEWAY_OFFLINE"
+  fi
+
+  ARC_STATUS_NODE_RUNNING="$node_running" \
+  ARC_STATUS_NODE_SYNCED="$node_synced" \
+  ARC_STATUS_NODE_PROGRESS_PCT="$node_progress" \
+  ARC_STATUS_NODE_TIP_HEIGHT="$node_height" \
+  ARC_STATUS_GW_RUNNING="$gw_running" \
+  ARC_STATUS_GW_POOL_CONNECTED="$gw_pool_connected" \
+  ARC_STATUS_STRATUM_READY="$stratum_ready" \
+  ARC_STATUS_ERROR_CODE="$error_code" \
+    arc_push_node_status "$ARC_DASHBOARD_URL" || true
+  return 0
+}
+
+cmd_link() {
+  local open_browser="false"
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --open) open_browser="true"; shift ;;
+      -h|--help)
+        printf 'Usage: arc-node link [--open]\n'
+        return 0 ;;
+      *)
+        _log_err "Unknown link option: $1"
+        return 1 ;;
+    esac
+  done
+
+  if ! _arc_load_state_env; then
+    _log_err "No state.env found at ${ARC_CLI_STATE_ENV}. Run install.sh first."
+    return 1
+  fi
+
+  if [ "$ARC_TELEMETRY_DISABLED" = "true" ]; then
+    _log_info "Paired status telemetry is disabled (--no-telemetry)."
+    printf '  Direct Miner Dashboard : %s/?miner=%s\n' "${ARC_DASHBOARD_URL%/}" "${ARC_ADDRESS:-}"
+    printf '  Local Gateway Status   : http://127.0.0.1:7152\n'
+    return 0
+  fi
+
+  if [ -z "$ARC_NODE_PAIR_CODE" ] || [ -z "$ARC_NODE_STATUS_TOKEN" ]; then
+    ARC_NODE_PAIR_CODE="$(arc_gen_pair_code)" || return 1
+    ARC_NODE_STATUS_TOKEN="$(arc_gen_status_token)" || return 1
+    export ARC_NODE_PAIR_CODE ARC_NODE_STATUS_TOKEN
+    arc_write_state_env "$ARC_CLI_STATE_ENV" || return 1
+  fi
+
+  _arc_collect_and_push_status
+
+  _log_info "Paired Vercel 4-Light Node Dashboard"
+  printf '  Pairing Code : %s\n' "$ARC_NODE_PAIR_CODE"
+  printf '  Dashboard    : '
+  arc_open_dashboard_url "$ARC_NODE_PAIR_CODE" "$ARC_DASHBOARD_URL" "$open_browser"
+  return 0
+}
+
+cmd_watch() {
+  local interval="10"
+  local once="false"
+  local no_push="false"
+
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --interval)
+        [ "$#" -ge 2 ] || { _log_err "Missing value for --interval"; return 1; }
+        interval="$2"; shift 2 ;;
+      --once)
+        once="true"; shift ;;
+      --no-push)
+        no_push="true"; shift ;;
+      -h|--help)
+        printf 'Usage: arc-node watch [--interval <sec>] [--once] [--no-push]\n'
+        return 0 ;;
+      *)
+        _log_err "Unknown watch option: $1"
+        return 1 ;;
+    esac
+  done
+
+  if ! [[ "$interval" =~ ^[0-9]+$ ]] || [ "$interval" -lt 1 ] || [ "$interval" -gt 300 ]; then
+    _log_err "Invalid --interval: expected integer seconds between 1 and 300."
+    return 1
+  fi
+
+  if ! _arc_load_state_env; then
+    _log_err "No state.env found at ${ARC_CLI_STATE_ENV}. Run install.sh first."
+    return 1
+  fi
+
+  local curl_bin="${ARC_TEST_CURL_BIN:-curl}"
+  local stats_url="${ARC_DASHBOARD_URL%/}/api/stats?miner=${ARC_ADDRESS}"
+  local watch_stop="false"
+  trap 'watch_stop="true"' INT TERM
+
+  _log_info "Watching Arc Node & Pool Shares (press Ctrl-C to stop)"
+  printf '  Payout Address     : %s\n' "$ARC_ADDRESS"
+  printf '  Coinbase Maturity  : 25,920 blocks (~180.0d nominal / ~194.4d obs.)\n'
+  if [ "$ARC_TELEMETRY_DISABLED" != "true" ] && [ -n "$ARC_NODE_PAIR_CODE" ]; then
+    printf '  Paired Status GUI  : %s/my-node?code=%s\n' "${ARC_DASHBOARD_URL%/}" "$ARC_NODE_PAIR_CODE"
+  fi
+  printf '  Pool Dashboard     : %s/?miner=%s\n\n' "${ARC_DASHBOARD_URL%/}" "$ARC_ADDRESS"
+
+  while [ "$watch_stop" != "true" ]; do
+    local now_utc gw_state miner_local pool_state
+    now_utc="$(date -u '+%H:%M:%SZ')"
+    gw_state="offline"
+    miner_local="no-local-data"
+    pool_state="waiting-for-shares"
+
+    if command -v "$curl_bin" >/dev/null 2>&1; then
+      if "$curl_bin" -fsS --max-time 2 http://127.0.0.1:7152/stats.json >/dev/null 2>&1; then
+        gw_state="online"
+      fi
+      if "$curl_bin" -fsS --max-time 2 "http://127.0.0.1:8000/?addr=${ARC_ADDRESS}" >/dev/null 2>&1; then
+        miner_local="active"
+      fi
+      case "$stats_url" in
+        https://*)
+          local api_json
+          api_json="$("$curl_bin" -fsS --proto '=https' --proto-redir '=https' --connect-timeout 3 --max-time 5 "$stats_url" 2>/dev/null || true)"
+          if [ -n "$api_json" ]; then
+            if command -v jq >/dev/null 2>&1; then
+              local valid_sh hr_ths
+              valid_sh="$(printf '%s' "$api_json" | jq -r '.valid_shares // .shares.valid // 0' 2>/dev/null || printf '0')"
+              hr_ths="$(printf '%s' "$api_json" | jq -r '.hashrate_ths // .hashrate // 0' 2>/dev/null || printf '0')"
+              pool_state="valid_shares=${valid_sh} hashrate=${hr_ths}TH/s"
+            else
+              pool_state="api-reachable"
+            fi
+          fi
+          ;;
+      esac
+    fi
+
+    if [ "$no_push" != "true" ] && [ "$ARC_TELEMETRY_DISABLED" != "true" ]; then
+      _arc_collect_and_push_status
+    fi
+
+    printf '[%s] gateway=%s · local_miner=%s · pool=%s\n' "$now_utc" "$gw_state" "$miner_local" "$pool_state"
+
+    if [ "$once" = "true" ]; then
+      break
+    fi
+    sleep "$interval" || break
+  done
+
+  trap - INT TERM
   return 0
 }
 
@@ -371,8 +601,13 @@ cmd_rental_card() {
     display_host="$(arc_detect_lan_ip)"
     display_port="$ARC_STRATUM_LISTEN_PORT"
   elif [ "${ARC_HASH_SOURCE:-}" = "spot-hash" ] && [ "$ARC_TUNNEL_MODE" = "auto" ]; then
-    display_host="<outbound-bridge-pending-m3>"
-    display_port="<assigned-port>"
+    if [ -n "$ARC_TUNNEL_ENDPOINT" ]; then
+      display_host="${ARC_TUNNEL_ENDPOINT%:*}"
+      display_port="${ARC_TUNNEL_ENDPOINT##*:}"
+    else
+      display_host="${ARC_DEFAULT_TUNNEL_RELAY_HOST:-ingress.arcxbt.com}"
+      display_port="<assigned-port>"
+    fi
   elif [ "$ARC_MODE" = "vps" ]; then
     display_host="<your-vps-public-ip>"
     display_port="$ARC_STRATUM_LISTEN_PORT"
@@ -385,6 +620,12 @@ cmd_rental_card() {
     worker_suffix="~charity"
   fi
   display_worker="${ARC_ADDRESS}.${ARC_WORKER}${worker_suffix}"
+
+  local paired_line=""
+  if [ "$ARC_TELEMETRY_DISABLED" != "true" ] && [ -n "$ARC_NODE_PAIR_CODE" ]; then
+    paired_line="    Paired 4-Light GUI : ${ARC_DASHBOARD_URL%/}/my-node?code=${ARC_NODE_PAIR_CODE}
+"
+  fi
 
   cat <<EOF_CARD
 
@@ -412,7 +653,7 @@ cmd_rental_card() {
   ---------------------------------------------------------------------------
 
   LIVE VERIFICATION ON VERCEL DASHBOARD:
-    ${ARC_DASHBOARD_URL}/?miner=${ARC_ADDRESS}
+${paired_line}    Miner Stats URL    : ${ARC_DASHBOARD_URL%/}/?miner=${ARC_ADDRESS}
 ================================================================================
 EOF_CARD
   return 0
@@ -550,9 +791,11 @@ cmd_verify() {
     failures=$(( failures + 1 ))
   fi
 
-  # Stage 4: Stratum listener reachability
+  # Stage 4: Stratum listener reachability (mining.subscribe probe)
   if [ "$verify_mode" = "live" ]; then
-    if ( exec 3<>"/dev/tcp/127.0.0.1/${ARC_STRATUM_LISTEN_PORT}" ) 2>/dev/null; then
+    if type arc_probe_stratum_local >/dev/null 2>&1 && arc_probe_stratum_local "127.0.0.1" "$ARC_STRATUM_LISTEN_PORT" 3 >/dev/null 2>&1; then
+      _log_ok "Stage 4/5 — Stratum endpoint responded to mining.subscribe on port ${ARC_STRATUM_LISTEN_PORT}"
+    elif ( exec 3<>"/dev/tcp/127.0.0.1/${ARC_STRATUM_LISTEN_PORT}" ) 2>/dev/null; then
       _log_ok "Stage 4/5 — Stratum endpoint listening on port ${ARC_STRATUM_LISTEN_PORT}"
     else
       _log_err "Stage 4/5 — Stratum port ${ARC_STRATUM_LISTEN_PORT} is not listening locally"
@@ -1034,8 +1277,10 @@ main() {
 
   case "$subcmd" in
     status)      cmd_status "${rest[@]+"${rest[@]}"}" ;;
+    link)        cmd_link "${rest[@]+"${rest[@]}"}" ;;
     rental-card) cmd_rental_card "${rest[@]+"${rest[@]}"}" ;;
     verify)      cmd_verify "${rest[@]+"${rest[@]}"}" ;;
+    watch)       cmd_watch "${rest[@]+"${rest[@]}"}" ;;
     switch-pool) cmd_switch_pool "${rest[@]+"${rest[@]}"}" ;;
     logs)        cmd_logs "${rest[@]+"${rest[@]}"}" ;;
     start)       cmd_service start "${rest[@]+"${rest[@]}"}" ;;
