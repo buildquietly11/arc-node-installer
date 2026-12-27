@@ -123,8 +123,10 @@ arc_sha256_file() {
     sha256sum "$target" | awk '{print $1}' | tr '[:upper:]' '[:lower:]'
   elif command -v shasum >/dev/null 2>&1; then
     shasum -a 256 "$target" | awk '{print $1}' | tr '[:upper:]' '[:lower:]'
+  elif command -v openssl >/dev/null 2>&1; then
+    openssl dgst -sha256 "$target" | awk '{print $NF}' | tr '[:upper:]' '[:lower:]'
   else
-    printf 'SHA-256 error: neither sha256sum nor shasum is installed.\n' >&2
+    printf 'SHA-256 error: neither sha256sum, shasum, nor openssl is installed.\n' >&2
     return 1
   fi
 }

@@ -279,7 +279,7 @@ _arc_load_state_env() {
 
 _arc_is_valid_host() {
   local h="${1:-}"
-  local re_host='^[A-Za-z0-9._:-]+$'
+  local re_host='^[A-Za-z0-9][A-Za-z0-9._-]*$'
   local re_v6='^\[[0-9A-Fa-f:.]+\]$'
   [ -n "$h" ] || return 1
   [[ "$h" =~ $re_host ]] && return 0
@@ -527,7 +527,11 @@ cmd_watch() {
   fi
 
   local curl_bin="${ARC_TEST_CURL_BIN:-curl}"
-  local stats_url="${ARC_DASHBOARD_URL%/}/api/stats?miner=${ARC_ADDRESS}"
+  local safe_addr=""
+  if [[ "${ARC_ADDRESS:-}" =~ ^[A-Za-z0-9]+$ ]]; then
+    safe_addr="$ARC_ADDRESS"
+  fi
+  local stats_url="${ARC_DASHBOARD_URL%/}/api/stats?miner=${safe_addr}"
   local watch_stop="false"
   trap 'watch_stop="true"' INT TERM
 
@@ -550,7 +554,7 @@ cmd_watch() {
       if "$curl_bin" -fsS --max-time 2 http://127.0.0.1:7152/stats.json >/dev/null 2>&1; then
         gw_state="online"
       fi
-      if "$curl_bin" -fsS --max-time 2 "http://127.0.0.1:8000/?addr=${ARC_ADDRESS}" >/dev/null 2>&1; then
+      if [ -n "$safe_addr" ] && "$curl_bin" -fsS --max-time 2 "http://127.0.0.1:8000/?addr=${safe_addr}" >/dev/null 2>&1; then
         miner_local="active"
       fi
       case "$stats_url" in

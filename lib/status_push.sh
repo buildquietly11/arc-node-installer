@@ -73,7 +73,10 @@ _arc_sp_is_private_or_local_host() {
   local low
   low="$(printf '%s' "$h" | tr '[:upper:]' '[:lower:]')"
   case "$low" in
-    ""|localhost|127.*|0.0.0.0|::1|"[::1]"|10.*|192.168.*|169.254.*|fc*|fd*|fe80:*|"[fc"*|"[fd"*|"[fe80:"*|*.local|"<"*)
+    ""|localhost|localhost.|0.*|127.*|::|"[::]"|::1|"[::1]"|::ffff:*|"[::ffff:"*|10.*|192.168.*|169.254.*|fc[0-9a-f][0-9a-f]:*|fd[0-9a-f][0-9a-f]:*|fe80:*|"[fc"*|"[fd"*|"[fe80:"*|*.local|"<"*)
+      return 0
+      ;;
+    100.6[4-9].*|100.[7-9][0-9].*|100.1[0-1][0-9].*|100.12[0-7].*)
       return 0
       ;;
     172.1[6-9].*|172.2[0-9].*|172.3[0-1].*)
@@ -343,27 +346,27 @@ arc_push_node_status() {
     payload="$(arc_build_status_payload)" || return 0
   fi
 
-  # Pass Authorization header via a 0600 temp curl config file so ARC_NODE_STATUS_TOKEN
-  # never appears in process argv (ps) or on stdout/stderr.
-  local hdr_tmp
-  hdr_tmp="$( umask 077; mktemp "${TMPDIR:-/tmp}/arcxbt-hdr.XXXXXX" )" || return 0
-  chmod 0600 "$hdr_tmp" 2>/dev/null || true
-  printf 'header = "Authorization: Bearer %s"\n' "$token" > "$hdr_tmp"
-
+  # Pass Authorization header via a 0600 temp curl config file in a subshell with
+  # EXIT/INT/TERM cleanup so ARC_NODE_STATUS_TOKEN never appears in ps or lingers in /tmp.
   local rc=0
-  printf '%s' "$payload" | "$curl_bin" \
-    --proto '=https' \
-    --proto-redir '=https' \
-    -fsS \
-    --connect-timeout 3 \
-    --max-time 5 \
-    -X POST \
-    -H 'Content-Type: application/json' \
-    -K "$hdr_tmp" \
-    --data-binary @- \
-    "${dashboard_url}/api/node-status" >/dev/null 2>&1 || rc=$?
-
-  rm -f "$hdr_tmp"
+  (
+    umask 077
+    hdr_tmp="$(mktemp "${TMPDIR:-/tmp}/arcxbt-hdr.XXXXXX")" || exit 1
+    trap 'rm -f "$hdr_tmp"' EXIT INT TERM
+    chmod 0600 "$hdr_tmp" 2>/dev/null || true
+    printf 'header = "Authorization: Bearer %s"\n' "$token" > "$hdr_tmp"
+    printf '%s' "$payload" | "$curl_bin" \
+      --proto '=https' \
+      --proto-redir '=https' \
+      -fsS \
+      --connect-timeout 3 \
+      --max-time 5 \
+      -X POST \
+      -H 'Content-Type: application/json' \
+      -K "$hdr_tmp" \
+      --data-binary @- \
+      "${dashboard_url}/api/node-status" >/dev/null 2>&1
+  ) || rc=$?
 
   if [ "$rc" -ne 0 ] && [ "${ARC_STATUS_PUSH_VERBOSE:-false}" = "true" ]; then
     printf 'Notice: paired status heartbeat skipped (offline or dashboard unavailable).\n' >&2
@@ -380,11 +383,18 @@ arc_open_dashboard_url() {
   local dashboard_url="${2:-${ARC_DASHBOARD_URL:-$ARC_DEFAULT_DASHBOARD_URL}}"
   local force_open="${3:-false}"
   local url
+  local re_pair='^ARC-[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{4}$'
+  local re_https='^https://[^[:space:][:cntrl:]]+$'
 
-  if [ -z "$pair_code" ]; then
+  if ! [[ "$pair_code" =~ $re_pair ]]; then
+    printf 'Error: invalid pairing code for dashboard URL.\n' >&2
     return 1
   fi
   dashboard_url="${dashboard_url%/}"
+  if ! [[ "$dashboard_url" =~ $re_https ]]; then
+    printf 'Error: dashboard URL must be a valid https:// URL.\n' >&2
+    return 1
+  fi
   url="${dashboard_url}/my-node?code=${pair_code}"
 
   printf '%s\n' "$url"

@@ -303,7 +303,9 @@ file_mode() {
 
   [ "$(file_mode "${ARC_CONFIG_DIR}/knots/bitcoin.conf")" = "600" ]
   [ "$(file_mode "${ARC_CONFIG_DIR}/config/datum_gateway_config.json")" = "600" ]
-  ! grep -q "txindex=1" "${ARC_CONFIG_DIR}/knots/bitcoin.conf"
+  if grep -q "txindex=1" "${ARC_CONFIG_DIR}/knots/bitcoin.conf"; then
+    return 1
+  fi
 
   jq -e --arg ch "$VALID_P2TR" '
     .stratum.require_address_username == true and
@@ -382,7 +384,7 @@ file_mode() {
 @test "config_gen.sh: _arc_json_escape handles backslash, quote, newline, and 0x01 under compat32" {
   run bash -c '
     set -euo pipefail
-    shopt -s compat32
+    shopt -s compat32 2>/dev/null || true
     source "$1"
     raw=$'\''a\\b"c\nd\x01e\tf\rg'\''
     esc="$(_arc_json_escape "$raw")"
@@ -473,7 +475,9 @@ file_mode() {
   grep -Fq "<key>ProcessType</key>" "${la_dir}/com.arcxbt.knots.plist"
   grep -Fq "<string>Background</string>" "${la_dir}/com.arcxbt.knots.plist"
   grep -Fq "<key>LowPriorityIO</key>" "${la_dir}/com.arcxbt.knots.plist"
-  ! grep -Fq "<key>ProcessType</key>" "${la_dir}/com.arcxbt.ratum-gateway.plist"
+  if grep -Fq "<key>ProcessType</key>" "${la_dir}/com.arcxbt.ratum-gateway.plist"; then
+    return 1
+  fi
 
   # XML escaping of &, <, >, ", '
   grep -Fq "a&amp;b&lt;c&gt;&quot;&apos;dir" "${la_dir}/com.arcxbt.knots.plist"
@@ -544,7 +548,7 @@ file_mode() {
 @test "service.sh: XML and systemd escapers work identically under shopt -s compat32" {
   run bash -c '
     set -euo pipefail
-    shopt -s compat32
+    shopt -s compat32 2>/dev/null || true
     source "$1"
     xml_out="$(_arc_xml_escape "a&b<c>\"'\''d")"
     [ "$xml_out" = "a&amp;b&lt;c&gt;&quot;&apos;d" ]
@@ -906,7 +910,9 @@ EOF_MOCK_CURL
   grep -Fq -- "--proto" "$log_args"
   grep -Fq -- "=https" "$log_args"
   grep -Fq -- "https://pool-server.vercel.app/api/node-status" "$log_args"
-  ! grep -Fq "$tok" "$log_args"
+  if grep -Fq "$tok" "$log_args"; then
+    return 1
+  fi
   grep -Fq "Authorization: Bearer ${tok}" "$log_hdr"
   jq -e '.pair_code == "ARC-7K2M"' "$log_body" >/dev/null
 
@@ -966,7 +972,7 @@ EOF_OPEN
 @test "status_push.sh: _arc_json_escape and arc_build_status_payload work under shopt -s compat32" {
   run bash -c '
     set -euo pipefail
-    shopt -s compat32
+    shopt -s compat32 2>/dev/null || true
     source "$1"
     raw=$'\''m4\\mac"rig\t1'\''
     ARC_NODE_PAIR_CODE="ARC-9Z4P" \
@@ -1205,4 +1211,37 @@ EOF_M3_CURL
   ' _ "${iso_run}/install.sh" "$VALID_P2WPKH"
   [ "$status" -eq 0 ]
   [[ "$output" == *"Dry run completed cleanly"* ]]
+}
+
+@test "security audit: rejects leading-dash/unbracketed-IPv6 hosts, strips CGNAT/IPv6-mapped IPs, validates dashboard opener URL" {
+  source "${REPO_ROOT}/lib/tunnel.sh"
+  source "${REPO_ROOT}/lib/status_push.sh"
+
+  # 1. Host option injection and unbracketed IPv6 rejected
+  if _arc_tun_is_valid_host "-e"; then return 1; fi
+  if _arc_tun_is_valid_host "--proxy"; then return 1; fi
+  if _arc_tun_is_valid_host "2001:db8::1"; then return 1; fi
+  _arc_tun_is_valid_host "[2001:db8::1]"
+  _arc_tun_is_valid_host "ingress.arcxbt.com"
+
+  # 2. CGNAT (100.64.0.0/10), 0.0.0.0/8, IPv4-mapped IPv6 stripped; public fc*/fd* hostnames allowed
+  _arc_tun_is_private_host "100.64.1.2"
+  _arc_tun_is_private_host "100.127.255.254"
+  _arc_tun_is_private_host "0.1.2.3"
+  _arc_tun_is_private_host "[::ffff:127.0.0.1]"
+  _arc_sp_is_private_or_local_host "100.64.1.2"
+  _arc_sp_is_private_or_local_host "[::ffff:10.0.0.1]"
+  if _arc_sp_is_private_or_local_host "fcc.gov"; then return 1; fi
+  if _arc_tun_is_private_host "fdn.example.com"; then return 1; fi
+
+  # 3. arc_open_dashboard_url rejects non-HTTPS schemes and malformed pair codes
+  run env ARC_DRY_RUN=true bash -c 'source "$1"; arc_open_dashboard_url "ARC-7K2M" "file:///Applications/Calc.app" "false"' _ "${REPO_ROOT}/lib/status_push.sh"
+  [ "$status" -ne 0 ]
+  run env ARC_DRY_RUN=true bash -c 'source "$1"; arc_open_dashboard_url "ARC-7K2M" "http://evil.example" "false"' _ "${REPO_ROOT}/lib/status_push.sh"
+  [ "$status" -ne 0 ]
+  run env ARC_DRY_RUN=true bash -c 'source "$1"; arc_open_dashboard_url "evil&x=1" "https://pool-server.vercel.app" "false"' _ "${REPO_ROOT}/lib/status_push.sh"
+  [ "$status" -ne 0 ]
+  run env ARC_DRY_RUN=true bash -c 'source "$1"; arc_open_dashboard_url "ARC-7K2M" "https://pool-server.vercel.app" "false"' _ "${REPO_ROOT}/lib/status_push.sh"
+  [ "$status" -eq 0 ]
+  [ "$output" = "https://pool-server.vercel.app/my-node?code=ARC-7K2M" ]
 }

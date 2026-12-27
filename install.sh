@@ -226,10 +226,10 @@ _print_hardware_banner() {
   printf '  Install Dir : %s\n\n' "$ARC_CONFIG_DIR"
 }
 
-# Hostname / IPv4 / bare IPv6 or bracketed IPv6 ([::1]).
+# Hostname / IPv4 / bracketed IPv6 ([::1]). Rejects leading '-' and unbracketed ':'.
 _is_valid_host() {
   local h="${1:-}"
-  local re_host='^[A-Za-z0-9._:-]+$'
+  local re_host='^[A-Za-z0-9][A-Za-z0-9._-]*$'
   local re_v6='^\[[0-9A-Fa-f:.]+\]$'
   [ -n "$h" ] || return 1
   [[ "$h" =~ $re_host ]] && return 0

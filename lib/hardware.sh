@@ -318,8 +318,12 @@ arc_check_preflight() {
     printf 'Preflight error: required tool "tar" not found in PATH.\n' >&2
     missing=1
   fi
-  if ! command -v sha256sum >/dev/null 2>&1 && ! command -v shasum >/dev/null 2>&1; then
-    printf 'Preflight error: required SHA-256 tool ("sha256sum" or "shasum") not found in PATH.\n' >&2
+  if ! command -v sha256sum >/dev/null 2>&1 && ! command -v shasum >/dev/null 2>&1 && ! command -v openssl >/dev/null 2>&1; then
+    printf 'Preflight error: required SHA-256 tool ("sha256sum", "shasum", or "openssl") not found in PATH.\n' >&2
+    missing=1
+  fi
+  if ! command -v openssl >/dev/null 2>&1 && ! { [ -r /dev/urandom ] && command -v od >/dev/null 2>&1; }; then
+    printf 'Preflight error: CSPRNG source ("openssl" or "/dev/urandom" + "od") not available.\n' >&2
     missing=1
   fi
 

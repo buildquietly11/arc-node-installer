@@ -16,7 +16,7 @@ export ARC_DEFAULT_TUNNEL_RELAY_HOST ARC_DEFAULT_TUNNEL_RELAY_PORT
 
 _arc_tun_is_valid_host() {
   local h="${1:-}"
-  local re_host='^[A-Za-z0-9._:-]+$'
+  local re_host='^[A-Za-z0-9][A-Za-z0-9._-]*$'
   local re_v6='^\[[0-9A-Fa-f:.]+\]$'
   [ -n "$h" ] || return 1
   [[ "$h" =~ $re_host ]] && return 0
@@ -29,13 +29,16 @@ _arc_tun_is_valid_port() {
   [[ "$p" =~ ^[0-9]+$ ]] && [ "$p" -ge 1 ] && [ "$p" -le 65535 ]
 }
 
-# Returns 0 if host is loopback or RFC1918/link-local private IPv4/IPv6.
+# Returns 0 if host is loopback, RFC1918, CGNAT (100.64.0.0/10), link-local, or ULA IPv6.
 _arc_tun_is_private_host() {
   local h="${1:-}"
   local low
   low="$(printf '%s' "$h" | tr '[:upper:]' '[:lower:]')"
   case "$low" in
-    ""|localhost|127.*|0.0.0.0|::1|"[::1]"|10.*|192.168.*|169.254.*|fc*|fd*|fe80:*|"[fc"*|"[fd"*|"[fe80:"*)
+    ""|localhost|localhost.|0.*|127.*|::|"[::]"|::1|"[::1]"|::ffff:*|"[::ffff:"*|10.*|192.168.*|169.254.*|fc[0-9a-f][0-9a-f]:*|fd[0-9a-f][0-9a-f]:*|fe80:*|"[fc"*|"[fd"*|"[fe80:"*)
+      return 0
+      ;;
+    100.6[4-9].*|100.[7-9][0-9].*|100.1[0-1][0-9].*|100.12[0-7].*)
       return 0
       ;;
     172.1[6-9].*|172.2[0-9].*|172.3[0-1].*)
@@ -202,7 +205,7 @@ arc_probe_stratum_local() {
     )" || resp=""
   fi
 
-  if [ -n "$resp" ] && printf '%s' "$resp" | grep -Fq '"result"'; then
+  if [ -n "$resp" ] && grep -Fq '"result"' <<< "$resp"; then
     return 0
   fi
 
@@ -244,7 +247,7 @@ arc_probe_tcp_external() {
           body="$("$curl_bin" -fsS --proto '=https' --proto-redir '=https' \
             --connect-timeout 3 --max-time "$timeout_sec" \
             "${probe_url}${sep}host=${host}&port=${port}" 2>/dev/null || true)"
-          if printf '%s' "$body" | grep -Eq '"reachable"[[:space:]]*:[[:space:]]*true'; then
+          if grep -Eq '"reachable"[[:space:]]*:[[:space:]]*true' <<< "$body"; then
             return 0
           fi
           return 1
