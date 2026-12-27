@@ -1245,3 +1245,71 @@ EOF_M3_CURL
   [ "$status" -eq 0 ]
   [ "$output" = "https://pool-server.vercel.app/my-node?code=ARC-7K2M" ]
 }
+
+@test "arc-node status --json: emits ADR-010 schema_version 1 in paired & --no-telemetry modes with zero secrets/paths" {
+  local paired_dir="${BATS_TEST_TMPDIR}/status-json-paired"
+  local notel_dir="${BATS_TEST_TMPDIR}/status-json-notel"
+  local empty_dir="${BATS_TEST_TMPDIR}/status-json-empty"
+  mkdir -p "$empty_dir"
+
+  # 1. Paired solo install (services stopped -> status --json must still exit 0)
+  run bash "${REPO_ROOT}/install.sh" --non-interactive --no-launch --no-browser \
+    --pool-mode solo \
+    --address "$VALID_P2WPKH" \
+    --worker json-paired \
+    --config-dir "$paired_dir"
+  [ "$status" -eq 0 ]
+
+  local tok
+  tok="$(awk -F= '/^ARC_NODE_STATUS_TOKEN=/{gsub(/^'\''|'\''$/,"",$2); print $2}' "${paired_dir}/config/state.env")"
+  local admin_pw
+  admin_pw="$(jq -r '.api.admin_password' "${paired_dir}/config/datum_gateway_config.json")"
+
+  run "${REPO_ROOT}/bin/arc-node" --config-dir "$paired_dir" status --json
+  [ "$status" -eq 0 ]
+
+  printf '%s' "$output" | jq -e --arg addr "$VALID_P2WPKH" '
+    .schema_version == 1 and
+    (.pair_code | type == "string" and test("^ARC-[A-Z0-9]{4}$")) and
+    .telemetry_enabled == true and
+    .miner_address == $addr and
+    .address_type == "p2wpkh" and
+    .worker_name == "json-paired" and
+    .node.running == false and
+    .gateway.running == false and
+    .services.knots == "stopped" and
+    .services.gateway == "stopped" and
+    (.services.tunnel | type == "string") and
+    .error_code == "KNOTS_OFFLINE"
+  ' >/dev/null
+
+  # Strict zero-secret & zero-filesystem-path hygiene
+  if grep -Fq "$tok" <<< "$output"; then return 1; fi
+  if grep -Fq "$admin_pw" <<< "$output"; then return 1; fi
+  if grep -Fq "$paired_dir" <<< "$output"; then return 1; fi
+  if grep -Fq ".cookie" <<< "$output"; then return 1; fi
+
+  # 2. --no-telemetry offline mode: pair_code == null and telemetry_enabled == false
+  run bash "${REPO_ROOT}/install.sh" --non-interactive --no-launch --no-browser --no-telemetry \
+    --pool-mode solo --tunnel none \
+    --address "$VALID_P2TR" \
+    --worker json-offline \
+    --config-dir "$notel_dir"
+  [ "$status" -eq 0 ]
+
+  run "${REPO_ROOT}/bin/arc-node" --config-dir "$notel_dir" status --json
+  [ "$status" -eq 0 ]
+
+  printf '%s' "$output" | jq -e --arg addr "$VALID_P2TR" '
+    .schema_version == 1 and
+    .pair_code == null and
+    .telemetry_enabled == false and
+    .miner_address == $addr and
+    .address_type == "p2tr" and
+    .services.tunnel == "disabled"
+  ' >/dev/null
+
+  # 3. Missing state.env exits 1
+  run "${REPO_ROOT}/bin/arc-node" --config-dir "$empty_dir" status --json
+  [ "$status" -eq 1 ]
+}

@@ -299,7 +299,7 @@ Usage:
   arc-node [--config-dir <path>] <command> [options]
 
 Commands:
-  status                         One-screen node, gateway, pool, and sync summary
+  status [--json]                One-screen node, gateway, pool, and sync summary (or ADR-010 JSON)
   link [--open]                  Print paired Vercel 4-light GUI URL (and optionally open browser)
   rental-card                    Print Before-You-Rent benchmarks & Spot Hash Order Card
   verify [--mode live|mock] [--verbose]
@@ -328,10 +328,120 @@ Commands:
 EOF_USAGE
 }
 
+# Collect strictly non-sensitive local node, gateway, Stratum, and service state into
+# ARC_STATUS_* variables (zero outbound network calls; safe for offline status --json).
+_arc_collect_status_vars() {
+  ARC_STATUS_NODE_RUNNING="false"
+  ARC_STATUS_NODE_SYNCED="false"
+  ARC_STATUS_NODE_PROGRESS_PCT="0"
+  ARC_STATUS_NODE_TIP_HEIGHT="0"
+  ARC_STATUS_GW_RUNNING="false"
+  ARC_STATUS_GW_POOL_CONNECTED="false"
+  ARC_STATUS_STRATUM_READY="false"
+  ARC_STATUS_SVC_KNOTS="stopped"
+  ARC_STATUS_SVC_GATEWAY="stopped"
+  ARC_STATUS_SVC_TUNNEL="disabled"
+  ARC_STATUS_ERROR_CODE=""
+  local curl_bin="${ARC_TEST_CURL_BIN:-curl}"
+
+  if [ -x "${ARC_CLI_BIN_DIR}/bitcoin-cli" ] && [ -r "${ARC_CLI_KNOTS_DIR}/.cookie" ]; then
+    local rpc_json
+    rpc_json="$("${ARC_CLI_BIN_DIR}/bitcoin-cli" -conf="$ARC_CLI_BITCOIN_CONF" -datadir="$ARC_CLI_KNOTS_DIR" getblockchaininfo 2>/dev/null || true)"
+    if [ -n "$rpc_json" ]; then
+      ARC_STATUS_NODE_RUNNING="true"
+      ARC_STATUS_SVC_KNOTS="running"
+      if command -v jq >/dev/null 2>&1; then
+        ARC_STATUS_NODE_TIP_HEIGHT="$(printf '%s' "$rpc_json" | jq -r '.blocks // 0' 2>/dev/null || printf '0')"
+        ARC_STATUS_NODE_PROGRESS_PCT="$(printf '%s' "$rpc_json" | jq -r 'if .verificationprogress then ((.verificationprogress * 1000 | floor) / 10) else 0 end' 2>/dev/null || printf '0')"
+        local ibd
+        ibd="$(printf '%s' "$rpc_json" | jq -r '.initialblockdownload // true' 2>/dev/null || printf 'true')"
+        if [ "$ibd" = "false" ]; then
+          ARC_STATUS_NODE_SYNCED="true"
+        fi
+      fi
+    fi
+  fi
+
+  if command -v "$curl_bin" >/dev/null 2>&1; then
+    local gw_json
+    gw_json="$("$curl_bin" -fsS --max-time 2 http://127.0.0.1:7152/stats.json 2>/dev/null || true)"
+    if [ -n "$gw_json" ]; then
+      ARC_STATUS_GW_RUNNING="true"
+      ARC_STATUS_SVC_GATEWAY="running"
+      if [ "$ARC_POOL_MODE" = "solo" ]; then
+        ARC_STATUS_GW_POOL_CONNECTED="true"
+      elif grep -Eiq '"(pool_connected|datum_connected)"[[:space:]]*:[[:space:]]*true|"status"[[:space:]]*:[[:space:]]*"(ready|connected)"' <<< "$gw_json"; then
+        ARC_STATUS_GW_POOL_CONNECTED="true"
+      fi
+    fi
+  fi
+
+  if type arc_probe_stratum_local >/dev/null 2>&1; then
+    if arc_probe_stratum_local "127.0.0.1" "$ARC_STRATUM_LISTEN_PORT" 2 >/dev/null 2>&1; then
+      ARC_STATUS_STRATUM_READY="true"
+    fi
+  fi
+
+  if [ "${ARC_TUNNEL_MODE:-none}" = "none" ]; then
+    ARC_STATUS_SVC_TUNNEL="disabled"
+  else
+    ARC_STATUS_SVC_TUNNEL="stopped"
+    if type arc_service_action >/dev/null 2>&1; then
+      local tun_st
+      tun_st="$(arc_service_action status tunnel "$ARC_MODE" 2>/dev/null || true)"
+      if grep -Eiq '(^|[[:space:]:])(running|active)' <<< "$tun_st"; then
+        ARC_STATUS_SVC_TUNNEL="running"
+      fi
+    fi
+  fi
+
+  if [ "$ARC_STATUS_NODE_RUNNING" != "true" ]; then
+    ARC_STATUS_ERROR_CODE="KNOTS_OFFLINE"
+  elif [ "$ARC_STATUS_GW_RUNNING" != "true" ]; then
+    ARC_STATUS_ERROR_CODE="GATEWAY_OFFLINE"
+  fi
+  return 0
+}
+
 cmd_status() {
+  local json_mode="false"
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --json) json_mode="true"; shift ;;
+      -h|--help)
+        printf 'Usage: arc-node status [--json]\n'
+        return 0 ;;
+      *)
+        _log_err "Unknown status option: $1"
+        return 1 ;;
+    esac
+  done
+
   if ! _arc_load_state_env; then
     _log_err "No state.env found at ${ARC_CLI_STATE_ENV}. Run install.sh first."
     return 1
+  fi
+
+  if [ "$json_mode" = "true" ]; then
+    if ! type arc_build_status_payload >/dev/null 2>&1; then
+      _log_err "status_push.sh library is unavailable; cannot emit --json payload."
+      return 1
+    fi
+    _arc_collect_status_vars
+    ARC_STATUS_ALLOW_UNPAIRED="true" \
+    ARC_STATUS_NODE_RUNNING="$ARC_STATUS_NODE_RUNNING" \
+    ARC_STATUS_NODE_SYNCED="$ARC_STATUS_NODE_SYNCED" \
+    ARC_STATUS_NODE_PROGRESS_PCT="$ARC_STATUS_NODE_PROGRESS_PCT" \
+    ARC_STATUS_NODE_TIP_HEIGHT="$ARC_STATUS_NODE_TIP_HEIGHT" \
+    ARC_STATUS_GW_RUNNING="$ARC_STATUS_GW_RUNNING" \
+    ARC_STATUS_GW_POOL_CONNECTED="$ARC_STATUS_GW_POOL_CONNECTED" \
+    ARC_STATUS_STRATUM_READY="$ARC_STATUS_STRATUM_READY" \
+    ARC_STATUS_SVC_KNOTS="$ARC_STATUS_SVC_KNOTS" \
+    ARC_STATUS_SVC_GATEWAY="$ARC_STATUS_SVC_GATEWAY" \
+    ARC_STATUS_SVC_TUNNEL="$ARC_STATUS_SVC_TUNNEL" \
+    ARC_STATUS_ERROR_CODE="$ARC_STATUS_ERROR_CODE" \
+      arc_build_status_payload
+    return $?
   fi
 
   local knots_rpc="offline"
@@ -387,66 +497,19 @@ _arc_collect_and_push_status() {
     return 0
   fi
 
-  local node_running="false"
-  local node_synced="false"
-  local node_progress="0"
-  local node_height="0"
-  local gw_running="false"
-  local gw_pool_connected="false"
-  local stratum_ready="false"
-  local error_code=""
-  local curl_bin="${ARC_TEST_CURL_BIN:-curl}"
+  _arc_collect_status_vars
 
-  if [ -x "${ARC_CLI_BIN_DIR}/bitcoin-cli" ] && [ -r "${ARC_CLI_KNOTS_DIR}/.cookie" ]; then
-    local rpc_json
-    rpc_json="$("${ARC_CLI_BIN_DIR}/bitcoin-cli" -conf="$ARC_CLI_BITCOIN_CONF" -datadir="$ARC_CLI_KNOTS_DIR" getblockchaininfo 2>/dev/null || true)"
-    if [ -n "$rpc_json" ]; then
-      node_running="true"
-      if command -v jq >/dev/null 2>&1; then
-        node_height="$(printf '%s' "$rpc_json" | jq -r '.blocks // 0' 2>/dev/null || printf '0')"
-        node_progress="$(printf '%s' "$rpc_json" | jq -r 'if .verificationprogress then ((.verificationprogress * 1000 | floor) / 10) else 0 end' 2>/dev/null || printf '0')"
-        local ibd
-        ibd="$(printf '%s' "$rpc_json" | jq -r '.initialblockdownload // true' 2>/dev/null || printf 'true')"
-        if [ "$ibd" = "false" ]; then
-          node_synced="true"
-        fi
-      fi
-    fi
-  fi
-
-  if command -v "$curl_bin" >/dev/null 2>&1; then
-    local gw_json
-    gw_json="$("$curl_bin" -fsS --max-time 2 http://127.0.0.1:7152/stats.json 2>/dev/null || true)"
-    if [ -n "$gw_json" ]; then
-      gw_running="true"
-      if [ "$ARC_POOL_MODE" = "solo" ]; then
-        gw_pool_connected="true"
-      elif grep -Eiq '"(pool_connected|datum_connected)"[[:space:]]*:[[:space:]]*true|"status"[[:space:]]*:[[:space:]]*"(ready|connected)"' <<< "$gw_json"; then
-        gw_pool_connected="true"
-      fi
-    fi
-  fi
-
-  if type arc_probe_stratum_local >/dev/null 2>&1; then
-    if arc_probe_stratum_local "127.0.0.1" "$ARC_STRATUM_LISTEN_PORT" 2 >/dev/null 2>&1; then
-      stratum_ready="true"
-    fi
-  fi
-
-  if [ "$node_running" != "true" ]; then
-    error_code="KNOTS_OFFLINE"
-  elif [ "$gw_running" != "true" ]; then
-    error_code="GATEWAY_OFFLINE"
-  fi
-
-  ARC_STATUS_NODE_RUNNING="$node_running" \
-  ARC_STATUS_NODE_SYNCED="$node_synced" \
-  ARC_STATUS_NODE_PROGRESS_PCT="$node_progress" \
-  ARC_STATUS_NODE_TIP_HEIGHT="$node_height" \
-  ARC_STATUS_GW_RUNNING="$gw_running" \
-  ARC_STATUS_GW_POOL_CONNECTED="$gw_pool_connected" \
-  ARC_STATUS_STRATUM_READY="$stratum_ready" \
-  ARC_STATUS_ERROR_CODE="$error_code" \
+  ARC_STATUS_NODE_RUNNING="$ARC_STATUS_NODE_RUNNING" \
+  ARC_STATUS_NODE_SYNCED="$ARC_STATUS_NODE_SYNCED" \
+  ARC_STATUS_NODE_PROGRESS_PCT="$ARC_STATUS_NODE_PROGRESS_PCT" \
+  ARC_STATUS_NODE_TIP_HEIGHT="$ARC_STATUS_NODE_TIP_HEIGHT" \
+  ARC_STATUS_GW_RUNNING="$ARC_STATUS_GW_RUNNING" \
+  ARC_STATUS_GW_POOL_CONNECTED="$ARC_STATUS_GW_POOL_CONNECTED" \
+  ARC_STATUS_STRATUM_READY="$ARC_STATUS_STRATUM_READY" \
+  ARC_STATUS_SVC_KNOTS="$ARC_STATUS_SVC_KNOTS" \
+  ARC_STATUS_SVC_GATEWAY="$ARC_STATUS_SVC_GATEWAY" \
+  ARC_STATUS_SVC_TUNNEL="$ARC_STATUS_SVC_TUNNEL" \
+  ARC_STATUS_ERROR_CODE="$ARC_STATUS_ERROR_CODE" \
     arc_push_node_status "$ARC_DASHBOARD_URL" || true
   return 0
 }

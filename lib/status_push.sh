@@ -154,28 +154,57 @@ arc_gen_status_token() {
   return 0
 }
 
-# Build strict allowlist JSON payload matching docs/DESIGN_AND_ARCHITECTURE.md §4.4.
+# Normalize supervised service state string to a strict allowlist.
+_arc_sp_svc_state() {
+  case "${1:-}" in
+    running|stopped|disabled|unknown) printf '%s' "$1" ;;
+    *) printf 'unknown' ;;
+  esac
+}
+
+# Build strict allowlist JSON payload matching docs/DESIGN_AND_ARCHITECTURE.md §4.4 & §4.5 (ADR-010).
 # Hard privacy boundary: NEVER includes .cookie, api.admin_password, bitcoin.conf,
 # ARC_NODE_STATUS_TOKEN, local filesystem paths, wallet balances, private keys,
 # or unconsented private/LAN IP addresses.
 arc_build_status_payload() {
   local pair_code="${ARC_NODE_PAIR_CODE:-}"
   local miner_address="${ARC_ADDRESS:-}"
+  local address_type="${ARC_ADDRESS_TYPE:-unknown}"
   local worker_name="${ARC_WORKER:-}"
+  local allow_unpaired="${ARC_STATUS_ALLOW_UNPAIRED:-false}"
+  local telemetry_disabled="${ARC_TELEMETRY_DISABLED:-false}"
+  local telemetry_enabled="true"
+  local pair_code_json="null"
   local node_running node_synced node_progress node_height node_mode knots_ver
   local gw_running gw_connected pool_mode pool_host pool_port ratum_ver
   local stratum_ready reachability pub_host pub_port hash_tier pw_hint
+  local svc_knots svc_gateway svc_tunnel
   local error_code updated_at
 
   local re_pair='^ARC-[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{4}$'
-  if ! [[ "$pair_code" =~ $re_pair ]]; then
+  if [ "$telemetry_disabled" = "true" ] || [ "$telemetry_disabled" = "1" ]; then
+    telemetry_enabled="false"
+    pair_code_json="null"
+  elif [[ "$pair_code" =~ $re_pair ]]; then
+    telemetry_enabled="true"
+    pair_code_json="$(printf '"%s"' "$(_arc_json_escape "$pair_code")")"
+  elif [ "$allow_unpaired" = "true" ] && [ -z "$pair_code" ]; then
+    telemetry_enabled="false"
+    pair_code_json="null"
+  else
     printf 'Status payload error: invalid or missing ARC_NODE_PAIR_CODE.\n' >&2
     return 1
   fi
+
   if [ -z "$miner_address" ]; then
     printf 'Status payload error: missing public ARC_ADDRESS.\n' >&2
     return 1
   fi
+
+  case "$address_type" in
+    p2wpkh|p2wsh|p2tr|p2pkh|p2sh|legacy-xbt|unknown) ;;
+    *) address_type="unknown" ;;
+  esac
 
   node_running="$(_arc_sp_bool "${ARC_STATUS_NODE_RUNNING:-false}")"
   node_synced="$(_arc_sp_bool "${ARC_STATUS_NODE_SYNCED:-false}")"
@@ -220,7 +249,7 @@ arc_build_status_payload() {
   esac
 
   # Only expose public_host/public_port for consented public tunnel or VPS endpoints;
-  # never leak loopback or RFC1918 LAN IPs.
+  # never leak loopback or RFC1918/CGNAT LAN IPs.
   pub_host="${ARC_STATUS_PUBLIC_HOST:-}"
   pub_port="${ARC_STATUS_PUBLIC_PORT:-}"
   if [ -z "$pub_host" ] && [ "${ARC_TUNNEL_MODE:-none}" = "custom" ] && [ -n "${ARC_TUNNEL_ENDPOINT:-}" ]; then
@@ -245,6 +274,30 @@ arc_build_status_payload() {
   esac
   pw_hint="${ARC_MRR_PASSWORD_HINT:-x}"
 
+  if [ -n "${ARC_STATUS_SVC_KNOTS:-}" ]; then
+    svc_knots="$(_arc_sp_svc_state "$ARC_STATUS_SVC_KNOTS")"
+  elif [ "$node_running" = "true" ]; then
+    svc_knots="running"
+  else
+    svc_knots="stopped"
+  fi
+
+  if [ -n "${ARC_STATUS_SVC_GATEWAY:-}" ]; then
+    svc_gateway="$(_arc_sp_svc_state "$ARC_STATUS_SVC_GATEWAY")"
+  elif [ "$gw_running" = "true" ]; then
+    svc_gateway="running"
+  else
+    svc_gateway="stopped"
+  fi
+
+  if [ -n "${ARC_STATUS_SVC_TUNNEL:-}" ]; then
+    svc_tunnel="$(_arc_sp_svc_state "$ARC_STATUS_SVC_TUNNEL")"
+  elif [ "${ARC_TUNNEL_MODE:-none}" = "none" ]; then
+    svc_tunnel="disabled"
+  else
+    svc_tunnel="stopped"
+  fi
+
   local error_json="null"
   error_code="${ARC_STATUS_ERROR_CODE:-}"
   if [ -n "$error_code" ] && [ "$error_code" != "null" ]; then
@@ -261,8 +314,7 @@ arc_build_status_payload() {
     updated_at="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
   fi
 
-  local esc_pair esc_addr esc_worker esc_knots esc_pool_host esc_ratum esc_pw esc_updated
-  esc_pair="$(_arc_json_escape "$pair_code")"
+  local esc_addr esc_worker esc_knots esc_pool_host esc_ratum esc_pw esc_updated
   esc_addr="$(_arc_json_escape "$miner_address")"
   esc_worker="$(_arc_json_escape "$worker_name")"
   esc_knots="$(_arc_json_escape "$knots_ver")"
@@ -273,8 +325,11 @@ arc_build_status_payload() {
 
   cat <<EOF_STATUS_JSON
 {
-  "pair_code": "${esc_pair}",
+  "schema_version": 1,
+  "pair_code": ${pair_code_json},
+  "telemetry_enabled": ${telemetry_enabled},
   "miner_address": "${esc_addr}",
+  "address_type": "${address_type}",
   "worker_name": "${esc_worker}",
   "node": {
     "running": ${node_running},
@@ -299,6 +354,11 @@ arc_build_status_payload() {
     "public_port": ${pub_port_json},
     "hash_tier": "${hash_tier}",
     "password_hint": "${esc_pw}"
+  },
+  "services": {
+    "knots": "${svc_knots}",
+    "gateway": "${svc_gateway}",
+    "tunnel": "${svc_tunnel}"
   },
   "error_code": ${error_json},
   "updated_at": "${esc_updated}"
