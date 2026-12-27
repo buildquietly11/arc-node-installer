@@ -80,7 +80,24 @@ case "$OUT_DIR" in
     ;;
 esac
 
-if ! command -v b2sum >/dev/null 2>&1; then
+_resolve_b2sum() {
+  local cand
+  for cand in \
+    "$(command -v b2sum 2>/dev/null || true)" \
+    "$(command -v gb2sum 2>/dev/null || true)" \
+    "/opt/homebrew/opt/coreutils/libexec/gnubin/b2sum" \
+    "/usr/local/opt/coreutils/libexec/gnubin/b2sum"
+  do
+    if [ -n "$cand" ] && [ -x "$cand" ]; then
+      printf '%s' "$cand"
+      return 0
+    fi
+  done
+  return 1
+}
+
+B2SUM_BIN="$(_resolve_b2sum || true)"
+if [ -z "$B2SUM_BIN" ]; then
   _die "b2sum is required to generate primary BLAKE2BSUMS (on macOS: brew install coreutils)."
 fi
 
@@ -97,7 +114,7 @@ _sha256_file() {
 
 _blake2b256_file() {
   local target="$1"
-  b2sum -l 256 "$target" | awk '{print $1}'
+  "$B2SUM_BIN" -l 256 "$target" | awk '{print $1}'
 }
 
 _assert_no_sentinel() {
@@ -371,7 +388,7 @@ done
 # 7. Self-verify manifests in OUT_DIR.
 (
   cd "$OUT_DIR" || exit 1
-  b2sum -l 256 -c BLAKE2BSUMS >/dev/null
+  "$B2SUM_BIN" -l 256 -c BLAKE2BSUMS >/dev/null
   if command -v sha256sum >/dev/null 2>&1; then
     sha256sum -c SHA256SUMS >/dev/null
   else
