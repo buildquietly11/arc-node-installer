@@ -1115,6 +1115,94 @@ EOF_M3_CURL
   [ ! -e "$curl_log" ]
 }
 
+# --- Milestone M4: scripts/bundle.sh, standalone dist/install.sh & dist/arc-node ---
 
+@test "bundle.sh: produces deterministic dist/ assets, valid BLAKE2BSUMS/SHA256SUMS/checksums.json, and rejects bad --version" {
+  local out_a="${TEST_TMP}/dist-a"
+  local out_b="${TEST_TMP}/dist-b"
 
+  # Reject invalid version strings (JSON injection guardrail)
+  run bash "${REPO_ROOT}/scripts/bundle.sh" --out "$out_a" --version '1.0.0", "evil": true'
+  [ "$status" -ne 0 ]
 
+  bash "${REPO_ROOT}/scripts/bundle.sh" --out "$out_a" --version "1.0.0"
+  bash "${REPO_ROOT}/scripts/bundle.sh" --out "$out_b" --version "1.0.0"
+
+  # Byte-for-byte reproducibility across runs
+  cmp -s "${out_a}/install.sh" "${out_b}/install.sh"
+  cmp -s "${out_a}/arc-node" "${out_b}/arc-node"
+  cmp -s "${out_a}/BLAKE2BSUMS" "${out_b}/BLAKE2BSUMS"
+  cmp -s "${out_a}/SHA256SUMS" "${out_b}/SHA256SUMS"
+  cmp -s "${out_a}/checksums.json" "${out_b}/checksums.json"
+
+  # Checksum manifest schema & verification
+  jq -e '
+    .schema_version == 1 and
+    .version == "1.0.0" and
+    .primary_algorithm == "blake2b-256" and
+    .secondary_algorithm == "sha256" and
+    (.assets["install.sh"].blake2b_256 | test("^[0-9a-f]{64}$")) and
+    (.assets["install.sh"].sha256 | test("^[0-9a-f]{64}$")) and
+    (.assets["arc-node"].blake2b_256 | test("^[0-9a-f]{64}$")) and
+    (.assets["arc-node"].sha256 | test("^[0-9a-f]{64}$"))
+  ' "${out_a}/checksums.json" >/dev/null
+
+  (
+    cd "$out_a"
+    b2sum -l 256 -c BLAKE2BSUMS >/dev/null
+    if command -v sha256sum >/dev/null 2>&1; then
+      sha256sum -c SHA256SUMS >/dev/null
+    else
+      shasum -a 256 -c SHA256SUMS >/dev/null
+    fi
+  )
+}
+
+@test "bundle.sh: standalone dist/install.sh and dist/arc-node work isolated and via stdin pipe" {
+  local dist_dir="${TEST_TMP}/dist-iso"
+  local iso_run="${TEST_TMP}/iso-run"
+  local install_dir="${TEST_TMP}/iso-node"
+
+  bash "${REPO_ROOT}/scripts/bundle.sh" --out "$dist_dir" --version "1.0.0"
+  mkdir -p "$iso_run"
+  cp "${dist_dir}/install.sh" "${iso_run}/install.sh"
+  cp "${dist_dir}/arc-node" "${iso_run}/arc-node"
+
+  # 1. Stdin pipe (mirrors curl ... | bash) dry-run
+  run bash -s -- --dry-run --non-interactive \
+    --address "$VALID_P2WPKH" --worker pipe-rig < "${iso_run}/install.sh"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Dry run completed cleanly"* ]]
+
+  # 2. Isolated file execution installing embedded pools.json, arc-node, and lib/*.sh
+  ARC_SKIP_DOWNLOAD=1 ARC_SKIP_LOCAL_SYMLINK=1 \
+    run bash "${iso_run}/install.sh" --non-interactive --no-launch --no-browser \
+      --pool-mode solo --config-dir "$install_dir" --address "$VALID_P2WPKH" --worker iso-rig
+  [ "$status" -eq 0 ]
+  [ "$(file_mode "${install_dir}/config/pools.json")" = "600" ]
+  [ "$(file_mode "${install_dir}/bin/arc-node")" = "755" ]
+  [ "$(file_mode "${install_dir}/lib/status_push.sh")" = "600" ]
+  cmp -s "${REPO_ROOT}/config/pools.json" "${install_dir}/config/pools.json"
+  cmp -s "${REPO_ROOT}/bin/arc-node" "${install_dir}/bin/arc-node"
+  cmp -s "${REPO_ROOT}/lib/checksums.sh" "${install_dir}/lib/checksums.sh"
+
+  # 3. Standalone bundled dist/arc-node runs with zero adjacent lib/ directory
+  run "${iso_run}/arc-node" --config-dir "$install_dir" status
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"iso-rig"* ]]
+
+  run "${iso_run}/arc-node" --config-dir "$install_dir" rental-card
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"MININGRIGRENTALS"* ]]
+
+  # 4. Bundled install.sh reads embedded pools.json field without jq (pure-awk fallback)
+  run bash -c '
+    set -euo pipefail
+    EMPTY_BIN="$(mktemp -d)"
+    trap "rm -rf \"$EMPTY_BIN\"" EXIT
+    PATH="$EMPTY_BIN:/usr/bin:/bin" bash "$1" --dry-run --non-interactive \
+      --address "$2" --worker nojq-rig
+  ' _ "${iso_run}/install.sh" "$VALID_P2WPKH"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Dry run completed cleanly"* ]]
+}

@@ -1,0 +1,93 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Verify (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install tools (Ubuntu)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends shellcheck bats jq coreutils netcat-openbsd
+
+      - name: Install tools (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew install shellcheck bats-core jq coreutils
+          echo "$(brew --prefix coreutils)/libexec/gnubin" >> "$GITHUB_PATH"
+
+      - name: Syntax check (bash -n)
+        run: |
+          bash -n install.sh bin/arc-node lib/*.sh scripts/*.sh tests/verify_config.sh
+
+      - name: ShellCheck audit (-S warning)
+        run: |
+          shellcheck -S warning install.sh bin/arc-node lib/*.sh scripts/*.sh tests/*.sh
+
+      - name: Validate JSON config templates
+        run: |
+          jq -e . config/pools.json config/datum_gateway_config.example.json >/dev/null
+
+      - name: Run static guardrails and config verification
+        run: |
+          bash tests/verify_config.sh
+
+      - name: Run Bats test suite
+        run: |
+          bats tests/install.bats
+
+      - name: Stock macOS /bin/bash 3.2 dry-run check
+        if: runner.os == 'macOS'
+        run: |
+          /bin/bash --version | head -n 1
+          /bin/bash install.sh --dry-run --non-interactive \
+            --address bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4 \
+            --worker ci-macos
+
+      - name: Bundle single-file release assets & verify BLAKE2BSUMS + SHA256SUMS
+        run: |
+          bash scripts/bundle.sh --version 1.0.0-ci
+          (
+            cd dist
+            b2sum -l 256 -c BLAKE2BSUMS
+            if command -v sha256sum >/dev/null 2>&1; then
+              sha256sum -c SHA256SUMS
+            else
+              shasum -a 256 -c SHA256SUMS
+            fi
+            jq -e '.schema_version == 1 and .primary_algorithm == "blake2b-256"' checksums.json >/dev/null
+          )
+
+      - name: Smoke test standalone dist/install.sh (isolated dir + stdin pipe)
+        run: |
+          ISOLATED="$(mktemp -d "${TMPDIR:-/tmp}/arcxbt-ci-dist.XXXXXX")"
+          trap 'rm -rf "$ISOLATED"' EXIT
+          cp dist/install.sh "${ISOLATED}/install.sh"
+          bash "${ISOLATED}/install.sh" --dry-run --non-interactive \
+            --address bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4 \
+            --worker ci-standalone
+          bash -s -- --dry-run --non-interactive \
+            --address bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4 \
+            --worker ci-pipe < "${ISOLATED}/install.sh"

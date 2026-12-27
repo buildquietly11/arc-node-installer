@@ -1,0 +1,135 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build & Publish Release (${{ github.ref_name }})
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate release tag format
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          if ! printf '%s' "$TAG_NAME" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9._-]+)?$'; then
+            echo "Invalid release tag format: ${TAG_NAME}" >&2
+            exit 1
+          fi
+
+      - name: Install verification tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends shellcheck bats jq coreutils gnupg netcat-openbsd
+
+      - name: Run full verification suite
+        run: |
+          bash -n install.sh bin/arc-node lib/*.sh scripts/*.sh tests/verify_config.sh
+          shellcheck -S warning install.sh bin/arc-node lib/*.sh scripts/*.sh tests/*.sh
+          jq -e . config/pools.json config/datum_gateway_config.example.json >/dev/null
+          bash tests/verify_config.sh
+          bats tests/install.bats
+
+      - name: Build deterministic release bundle & checksums
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          VERSION="${TAG_NAME#v}"
+          ARC_RELEASE_VERSION="$VERSION" bash scripts/bundle.sh
+          (
+            cd dist
+            b2sum -l 256 -c BLAKE2BSUMS
+            sha256sum -c SHA256SUMS
+            jq -e --arg v "$VERSION" '.schema_version == 1 and .version == $v and .primary_algorithm == "blake2b-256"' checksums.json >/dev/null
+          )
+
+      - name: Optionally GPG-sign BLAKE2BSUMS
+        id: gpg_sign
+        env:
+          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+          GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
+        run: |
+          if [ -z "${GPG_PRIVATE_KEY:-}" ]; then
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "GPG_PRIVATE_KEY not configured; publishing unsigned BLAKE2BSUMS."
+            exit 0
+          fi
+          GNUPGHOME="$(mktemp -d)"
+          chmod 0700 "$GNUPGHOME"
+          export GNUPGHOME
+          trap 'rm -rf "$GNUPGHOME"' EXIT
+          printf '%s\n' "$GPG_PRIVATE_KEY" | gpg --batch --import
+          if [ -n "${GPG_PASSPHRASE:-}" ]; then
+            printf '%s' "$GPG_PASSPHRASE" | gpg --batch --yes --pinentry-mode loopback \
+              --passphrase-fd 0 --armor --detach-sign -o dist/BLAKE2BSUMS.asc dist/BLAKE2BSUMS
+          else
+            gpg --batch --yes --armor --detach-sign -o dist/BLAKE2BSUMS.asc dist/BLAKE2BSUMS
+          fi
+          gpg --verify dist/BLAKE2BSUMS.asc dist/BLAKE2BSUMS
+          echo "signed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Generate release notes
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+          SIGNED: ${{ steps.gpg_sign.outputs.signed }}
+        run: |
+          INST_B2="$(awk '$2 == "install.sh" {print $1}' dist/BLAKE2BSUMS)"
+          CLI_B2="$(awk '$2 == "arc-node" {print $1}' dist/BLAKE2BSUMS)"
+          INST_SHA="$(awk '$2 == "install.sh" {print $1}' dist/SHA256SUMS)"
+          SIG_NOTE="Unsigned (configure \`GPG_PRIVATE_KEY\` repository secret to emit \`BLAKE2BSUMS.asc\`)."
+          if [ "$SIGNED" = "true" ]; then
+            SIG_NOTE="Detached GPG signature attached as \`BLAKE2BSUMS.asc\`."
+          fi
+          cat > release_notes.md <<EOF_NOTES
+          ## Arc Node Installer \`${TAG_NAME}\` (XBT Blake2b-256)
+
+          Sovereign, pruned **Bitcoin Knots \`29.4.3.knots20260508\`** (Blake2b-256) + **\`ratum-gateway v0.1.74\`** installer for **Arc Mining Pool**.
+
+          ### Quick Install (macOS / Linux / WSL2)
+          \`\`\`bash
+          curl -fsSL https://github.com/johanf11/arc-node-installer/releases/download/${TAG_NAME}/install.sh | bash
+          \`\`\`
+
+          ### Integrity Checksums (Primary: \`BLAKE2b-256\`)
+          | Asset | \`BLAKE2b-256\` (Primary) |
+          | :--- | :--- |
+          | \`install.sh\` | \`${INST_B2}\` |
+          | \`arc-node\` | \`${CLI_B2}\` |
+
+          - **Verify (primary \`BLAKE2b-256\`):**
+            \`\`\`bash
+            curl -fsSLO https://github.com/johanf11/arc-node-installer/releases/download/${TAG_NAME}/install.sh
+            curl -fsSLO https://github.com/johanf11/arc-node-installer/releases/download/${TAG_NAME}/BLAKE2BSUMS
+            b2sum -l 256 -c BLAKE2BSUMS --ignore-missing
+            \`\`\`
+          - **Secondary fallback (\`SHA-256\`, stock macOS without \`b2sum\`):** \`install.sh\` = \`${INST_SHA}\` (full manifest in \`SHA256SUMS\` and \`checksums.json\`).
+          - **GPG Signature:** ${SIG_NOTE}
+          EOF_NOTES
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ github.ref_name }}
+          SIGNED: ${{ steps.gpg_sign.outputs.signed }}
+        run: |
+          ASSETS=(dist/install.sh dist/arc-node dist/BLAKE2BSUMS dist/SHA256SUMS dist/checksums.json)
+          if [ "$SIGNED" = "true" ]; then
+            ASSETS+=(dist/BLAKE2BSUMS.asc)
+          fi
+          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
+            gh release upload "$TAG_NAME" "${ASSETS[@]}" --clobber
+          else
+            gh release create "$TAG_NAME" "${ASSETS[@]}" \
+              --verify-tag \
+              --title "Arc Node Installer ${TAG_NAME}" \
+              --notes-file release_notes.md
+          fi

@@ -5,7 +5,22 @@
 
 set -euo pipefail
 
-SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)"
+_arc_detect_script_dir() {
+  local self="${1:-}"
+  case "$self" in
+    ""|bash|*/bash|sh|*/sh|-bash|-sh|-|main)
+      printf ''
+      return 0
+      ;;
+  esac
+  if [ -f "$self" ]; then
+    CDPATH='' cd -- "$(dirname -- "$self")" && pwd -P
+  else
+    printf ''
+  fi
+}
+
+SCRIPT_DIR="$(_arc_detect_script_dir "${0:-}")"
 
 # --- BEGIN LIB SOURCES ---
 # shellcheck source=lib/address.sh
@@ -99,19 +114,25 @@ EOF_USAGE
 }
 
 _read_default_pool_pubkey() {
-  local pools_file="${SCRIPT_DIR}/config/pools.json"
   local val=""
-  if [ -r "$pools_file" ] && command -v jq >/dev/null 2>&1; then
-    val="$(jq -r '.profiles.arc_primary.pool_pubkey // empty' "$pools_file" 2>/dev/null || true)"
+  if [ -n "$SCRIPT_DIR" ] && [ -r "${SCRIPT_DIR}/config/pools.json" ]; then
+    if command -v jq >/dev/null 2>&1; then
+      val="$(jq -r '.profiles.arc_primary.pool_pubkey // empty' "${SCRIPT_DIR}/config/pools.json" 2>/dev/null || true)"
+    fi
+  elif type _arc_read_embedded_pools_field >/dev/null 2>&1; then
+    val="$(_arc_read_embedded_pools_field pool_pubkey 2>/dev/null || true)"
   fi
   printf '%s' "${val:-$ARC_PLACEHOLDER_POOL_PUBKEY}"
 }
 
 _read_default_charity_address() {
-  local pools_file="${SCRIPT_DIR}/config/pools.json"
   local val=""
-  if [ -r "$pools_file" ] && command -v jq >/dev/null 2>&1; then
-    val="$(jq -r '.profiles.arc_primary.optional_charity_split.address // empty' "$pools_file" 2>/dev/null || true)"
+  if [ -n "$SCRIPT_DIR" ] && [ -r "${SCRIPT_DIR}/config/pools.json" ]; then
+    if command -v jq >/dev/null 2>&1; then
+      val="$(jq -r '.profiles.arc_primary.optional_charity_split.address // empty' "${SCRIPT_DIR}/config/pools.json" 2>/dev/null || true)"
+    fi
+  elif type _arc_read_embedded_pools_field >/dev/null 2>&1; then
+    val="$(_arc_read_embedded_pools_field charity_address 2>/dev/null || true)"
   fi
   printf '%s' "$val"
 }
@@ -749,12 +770,14 @@ EOF_RATUM
     mkdir -p "$bin_dir" || return 1
   fi
 
-  if [ -r "${SCRIPT_DIR}/config/pools.json" ]; then
+  if [ -n "$SCRIPT_DIR" ] && [ -r "${SCRIPT_DIR}/config/pools.json" ]; then
     local pools_tmp
     pools_tmp="$( umask 077; mktemp "${gateway_cfg_dir}/.tmp.XXXXXX" )" || return 1
     cp "${SCRIPT_DIR}/config/pools.json" "$pools_tmp" || { rm -f "$pools_tmp"; return 1; }
     chmod 0600 "$pools_tmp" || { rm -f "$pools_tmp"; return 1; }
     mv -f "$pools_tmp" "${gateway_cfg_dir}/pools.json" || { rm -f "$pools_tmp"; return 1; }
+  elif type _arc_write_embedded_pools_json >/dev/null 2>&1; then
+    _arc_write_embedded_pools_json "${gateway_cfg_dir}/pools.json" || return 1
   fi
 
   arc_configure_tunnel "$tunnel_mode" "$tunnel_endpoint" "$config_dir" "$bin_dir" || return 1
@@ -784,34 +807,37 @@ EOF_RATUM
   fi
 
   # Install arc-node CLI and its shell libraries atomically.
-  if [ -r "${SCRIPT_DIR}/bin/arc-node" ]; then
-    local cli_tmp lib_install_dir lib_file lib_tmp
-    cli_tmp="$( umask 077; mktemp "${bin_dir}/.tmp.XXXXXX" )" || return 1
-    cp "${SCRIPT_DIR}/bin/arc-node" "$cli_tmp" || { rm -f "$cli_tmp"; return 1; }
-    chmod 0755 "$cli_tmp" || { rm -f "$cli_tmp"; return 1; }
-    mv -f "$cli_tmp" "${bin_dir}/arc-node" || { rm -f "$cli_tmp"; return 1; }
+  if { [ -n "$SCRIPT_DIR" ] && [ -r "${SCRIPT_DIR}/bin/arc-node" ]; } || type _arc_install_embedded_cli >/dev/null 2>&1; then
+    local cli_tmp lib_install_dir lib_file lib_tmp lib_mode
 
     if [ "$mode" = "vps" ] && [ "$custom_config_dir" != "true" ]; then
       lib_install_dir="/usr/local/lib/arcxbt"
+      lib_mode="0644"
       mkdir -p "$lib_install_dir" || return 1
       chmod 0755 "$lib_install_dir" || return 1
     else
       lib_install_dir="${config_dir}/lib"
+      lib_mode="0600"
       ( umask 077; mkdir -p "$lib_install_dir" ) || return 1
       chmod 0700 "$lib_install_dir" || return 1
     fi
 
-    for lib_file in "${SCRIPT_DIR}/lib/"*.sh; do
-      [ -r "$lib_file" ] || continue
-      lib_tmp="$( umask 077; mktemp "${lib_install_dir}/.tmp.XXXXXX" )" || return 1
-      cp "$lib_file" "$lib_tmp" || { rm -f "$lib_tmp"; return 1; }
-      if [ "$mode" = "vps" ] && [ "$custom_config_dir" != "true" ]; then
-        chmod 0644 "$lib_tmp" || { rm -f "$lib_tmp"; return 1; }
-      else
-        chmod 0600 "$lib_tmp" || { rm -f "$lib_tmp"; return 1; }
-      fi
-      mv -f "$lib_tmp" "${lib_install_dir}/$(basename "$lib_file")" || { rm -f "$lib_tmp"; return 1; }
-    done
+    if [ -n "$SCRIPT_DIR" ] && [ -r "${SCRIPT_DIR}/bin/arc-node" ]; then
+      cli_tmp="$( umask 077; mktemp "${bin_dir}/.tmp.XXXXXX" )" || return 1
+      cp "${SCRIPT_DIR}/bin/arc-node" "$cli_tmp" || { rm -f "$cli_tmp"; return 1; }
+      chmod 0755 "$cli_tmp" || { rm -f "$cli_tmp"; return 1; }
+      mv -f "$cli_tmp" "${bin_dir}/arc-node" || { rm -f "$cli_tmp"; return 1; }
+
+      for lib_file in "${SCRIPT_DIR}/lib/"*.sh; do
+        [ -r "$lib_file" ] || continue
+        lib_tmp="$( umask 077; mktemp "${lib_install_dir}/.tmp.XXXXXX" )" || return 1
+        cp "$lib_file" "$lib_tmp" || { rm -f "$lib_tmp"; return 1; }
+        chmod "$lib_mode" "$lib_tmp" || { rm -f "$lib_tmp"; return 1; }
+        mv -f "$lib_tmp" "${lib_install_dir}/$(basename "$lib_file")" || { rm -f "$lib_tmp"; return 1; }
+      done
+    else
+      _arc_install_embedded_cli "$bin_dir" "$lib_install_dir" "$lib_mode" || return 1
+    fi
 
     if [ "$mode" = "local" ] && [ "${ARC_SKIP_LOCAL_SYMLINK:-0}" != "1" ]; then
       if mkdir -p "${HOME}/.local/bin" 2>/dev/null; then

@@ -58,6 +58,7 @@ _log_err() {
   printf '%s[ERROR]%s %s\n' "$_C_ERR" "$_C_RESET" "$1" >&2
 }
 
+# --- BEGIN ARC_NODE LIB LOADER ---
 _arc_find_lib_dir() {
   local candidate
   for candidate in \
@@ -100,6 +101,7 @@ _arc_load_libs() {
   fi
   return 0
 }
+# --- END ARC_NODE LIB LOADER ---
 
 # Validate that a config_dir is absolute, non-root, non-$HOME, and free of traversal.
 _arc_assert_safe_config_dir() {
