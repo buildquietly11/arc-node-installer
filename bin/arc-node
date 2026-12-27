@@ -421,7 +421,7 @@ _arc_collect_and_push_status() {
       gw_running="true"
       if [ "$ARC_POOL_MODE" = "solo" ]; then
         gw_pool_connected="true"
-      elif printf '%s' "$gw_json" | grep -Eiq '"(pool_connected|datum_connected)"[[:space:]]*:[[:space:]]*true|"status"[[:space:]]*:[[:space:]]*"(ready|connected)"'; then
+      elif grep -Eiq '"(pool_connected|datum_connected)"[[:space:]]*:[[:space:]]*true|"status"[[:space:]]*:[[:space:]]*"(ready|connected)"' <<< "$gw_json"; then
         gw_pool_connected="true"
       fi
     fi

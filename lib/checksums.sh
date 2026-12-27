@@ -349,17 +349,19 @@ arc_verify_knots_gpg() {
   fi
 
   gpg_out="$(gpg --status-fd 1 --batch --verify "$sig_file" "$sha_file" 2>/dev/null)" || gpg_rc=$?
-  if printf '%s\n' "$gpg_out" | grep -q 'GOODSIG'; then
-    return 0
-  fi
-  if printf '%s\n' "$gpg_out" | grep -q 'BADSIG'; then
-    printf 'GPG verification FAILED: signature mismatch (BADSIG).\n' >&2
-    return 1
-  fi
-  if printf '%s\n' "$gpg_out" | grep -q 'NO_PUBKEY'; then
-    printf 'Notice: maintainer GPG key not in keyring; skipping optional GPG check (SHA-256 pinning still enforced).\n' >&2
-    return 0
-  fi
+  case "$gpg_out" in
+    *GOODSIG*)
+      return 0
+      ;;
+    *BADSIG*)
+      printf 'GPG verification FAILED: signature mismatch (BADSIG).\n' >&2
+      return 1
+      ;;
+    *NO_PUBKEY*)
+      printf 'Notice: maintainer GPG key not in keyring; skipping optional GPG check (SHA-256 pinning still enforced).\n' >&2
+      return 0
+      ;;
+  esac
   if [ "$gpg_rc" -ne 0 ]; then
     printf 'GPG verification FAILED: invalid or corrupted signature.\n' >&2
     return 1
