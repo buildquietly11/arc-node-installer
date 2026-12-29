@@ -297,7 +297,16 @@ arc_write_gateway_config() {
   _arc_mkdir_private "$out_dir" || return 1
   tmp_path="$(_arc_mktemp_in "$out_dir")" || return 1
 
-  local esc_cookie esc_pool_addr esc_submit_dir esc_pool_host esc_pool_pubkey esc_pool_url esc_stratum_addr esc_log_file esc_admin_pw
+  local coinbase_secondary="ArcXBT"
+  if [ -n "${ARC_WORKER:-}" ]; then
+    local clean_tag
+    clean_tag="$(printf '%s' "$ARC_WORKER" | tr -cd 'A-Za-z0-9._-' | cut -c1-24)"
+    if [ -n "$clean_tag" ]; then
+      coinbase_secondary="ArcXBT/${clean_tag}"
+    fi
+  fi
+
+  local esc_cookie esc_pool_addr esc_submit_dir esc_pool_host esc_pool_pubkey esc_pool_url esc_stratum_addr esc_log_file esc_admin_pw esc_cb_secondary
   esc_cookie="$(_arc_json_escape "$cookie_file")"
   esc_pool_addr="$(_arc_json_escape "$pool_address")"
   esc_submit_dir="$(_arc_json_escape "$submitblocks_dir")"
@@ -307,6 +316,7 @@ arc_write_gateway_config() {
   esc_stratum_addr="$(_arc_json_escape "$stratum_listen_addr")"
   esc_log_file="$(_arc_json_escape "$log_file")"
   esc_admin_pw="$(_arc_json_escape "$admin_pw")"
+  esc_cb_secondary="$(_arc_json_escape "$coinbase_secondary")"
 
   (
     umask 077
@@ -335,7 +345,7 @@ arc_write_gateway_config() {
   "mining": {
     "pool_address": "${esc_pool_addr}",
     "coinbase_tag_primary": "",
-    "coinbase_tag_secondary": "ArcXBT",
+    "coinbase_tag_secondary": "${esc_cb_secondary}",
     "coinbase_unique_id": 4242,
     "save_submitblocks_dir": "${esc_submit_dir}"
   },
