@@ -90,13 +90,13 @@ jobs:
             SIG_NOTE="Detached GPG signature attached as \`BLAKE2BSUMS.asc\`."
           fi
           cat > release_notes.md <<EOF_NOTES
-          ## Arc Node Installer \`${TAG_NAME}\` (XBT Blake2b-256)
+          ## Arc Node Installer \`${TAG_NAME}\` (XBT Blake2b)
 
-          Sovereign, pruned **Bitcoin Knots \`29.4.3.knots20260508\`** (Blake2b-256) + **\`ratum-gateway v0.1.74\`** installer for **Arc Mining Pool**.
+          Sovereign, pruned **Bitcoin Knots \`29.4.3.knots20260508\`** (Blake2b) + **\`ratum-gateway v0.1.74\`** installer for **Arc Mining Pool**.
 
           ### Quick Install (macOS / Linux / WSL2)
           \`\`\`bash
-          curl -fsSL https://github.com/johanf11/arc-node-installer/releases/download/${TAG_NAME}/install.sh | bash
+          curl -fsSL https://github.com/buildquietly11/arc-node-installer/releases/download/${TAG_NAME}/install.sh | bash
           \`\`\`
 
           ### Integrity Checksums (Primary: \`BLAKE2b-256\`)
@@ -107,8 +107,8 @@ jobs:
 
           - **Verify (primary \`BLAKE2b-256\`):**
             \`\`\`bash
-            curl -fsSLO https://github.com/johanf11/arc-node-installer/releases/download/${TAG_NAME}/install.sh
-            curl -fsSLO https://github.com/johanf11/arc-node-installer/releases/download/${TAG_NAME}/BLAKE2BSUMS
+            curl -fsSLO https://github.com/buildquietly11/arc-node-installer/releases/download/${TAG_NAME}/install.sh
+            curl -fsSLO https://github.com/buildquietly11/arc-node-installer/releases/download/${TAG_NAME}/BLAKE2BSUMS
             b2sum -l 256 -c BLAKE2BSUMS --ignore-missing
             \`\`\`
           - **Secondary fallback (\`SHA-256\`, stock macOS without \`b2sum\`):** \`install.sh\` = \`${INST_SHA}\` (full manifest in \`SHA256SUMS\` and \`checksums.json\`).

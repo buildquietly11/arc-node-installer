@@ -10,24 +10,24 @@
 
 ```bash
 # Direct verifiable GitHub Release (no Docker, Rust, or sudo required in local mode)
-curl -fsSL https://github.com/johanf11/arc-node-installer/releases/latest/download/install.sh | bash
+curl -fsSL https://github.com/buildquietly11/arc-node-installer/releases/latest/download/install.sh | bash
 ```
 
 Or pin `v1.0.0` explicitly:
 
 ```bash
-curl -fsSL https://github.com/johanf11/arc-node-installer/releases/download/v1.0.0/install.sh | bash
+curl -fsSL https://github.com/buildquietly11/arc-node-installer/releases/download/v1.0.0/install.sh | bash
 ```
 
 ### Verify Before Executing
 
 ```bash
-curl -fsSL https://github.com/johanf11/arc-node-installer/releases/latest/download/install.sh -o install.sh
-curl -fsSL https://github.com/johanf11/arc-node-installer/releases/latest/download/BLAKE2BSUMS -o BLAKE2BSUMS
+curl -fsSL https://github.com/buildquietly11/arc-node-installer/releases/latest/download/install.sh -o install.sh
+curl -fsSL https://github.com/buildquietly11/arc-node-installer/releases/latest/download/BLAKE2BSUMS -o BLAKE2BSUMS
 b2sum -l 256 -c BLAKE2BSUMS --ignore-missing   # primary BLAKE2b integrity check
 
 # Stock macOS fallback (when b2sum is not preinstalled):
-curl -fsSL https://github.com/johanf11/arc-node-installer/releases/latest/download/SHA256SUMS -o SHA256SUMS
+curl -fsSL https://github.com/buildquietly11/arc-node-installer/releases/latest/download/SHA256SUMS -o SHA256SUMS
 shasum -a 256 -c SHA256SUMS --ignore-missing
 ```
 

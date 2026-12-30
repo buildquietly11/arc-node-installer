@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # bin/arc-node — Sovereign XBT (Blake2b) node & DATUM gateway management CLI.
-# Repository: https://github.com/johanf11/arc-node-installer
+# Repository: https://github.com/buildquietly11/arc-node-installer
 # Compatible with stock macOS /bin/bash 3.2.57+ and Linux/WSL2 Bash.
 
 set -euo pipefail
@@ -1298,7 +1298,7 @@ cmd_update() {
   if command -v curl >/dev/null 2>&1; then
     local api_json
     api_json="$(curl -fsSL --proto '=https' --proto-redir '=https' --max-time 10 \
-      https://api.github.com/repos/johanf11/arc-node-installer/releases/latest 2>/dev/null || true)"
+      https://api.github.com/repos/buildquietly11/arc-node-installer/releases/latest 2>/dev/null || true)"
     if [ -n "$api_json" ] && command -v jq >/dev/null 2>&1; then
       latest_tag="$(printf '%s' "$api_json" | jq -r '.tag_name // "unavailable"' 2>/dev/null || printf 'unavailable')"
     fi

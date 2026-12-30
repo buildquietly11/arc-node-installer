@@ -1,4 +1,4 @@
-# Security Policy (`johanf11/arc-node-installer`)
+# Security Policy (`buildquietly11/arc-node-installer`)
 
 ## Core Security Invariants
 
@@ -26,12 +26,12 @@
 Rather than piping directly to `bash`, security-conscious operators can download, verify, and inspect the release script first:
 
 ```bash
-curl -fsSL https://github.com/johanf11/arc-node-installer/releases/latest/download/install.sh -o install.sh
-curl -fsSL https://github.com/johanf11/arc-node-installer/releases/latest/download/BLAKE2BSUMS -o BLAKE2BSUMS
+curl -fsSL https://github.com/buildquietly11/arc-node-installer/releases/latest/download/install.sh -o install.sh
+curl -fsSL https://github.com/buildquietly11/arc-node-installer/releases/latest/download/BLAKE2BSUMS -o BLAKE2BSUMS
 b2sum -l 256 -c BLAKE2BSUMS --ignore-missing   # primary BLAKE2b-256 check (macOS w/ coreutils: brew install coreutils)
 
 # Stock macOS fallback (when b2sum is not preinstalled):
-curl -fsSL https://github.com/johanf11/arc-node-installer/releases/latest/download/SHA256SUMS -o SHA256SUMS
+curl -fsSL https://github.com/buildquietly11/arc-node-installer/releases/latest/download/SHA256SUMS -o SHA256SUMS
 shasum -a 256 -c SHA256SUMS --ignore-missing
 
 less install.sh
@@ -40,4 +40,4 @@ bash install.sh --dry-run
 
 ## Reporting a Vulnerability
 
-Do **not** open public issues for security vulnerabilities, exploit details, private keys, or RPC cookies. Report privately using GitHub Security Advisories on [`johanf11/arc-node-installer`](https://github.com/johanf11/arc-node-installer/security/advisories/new).
+Do **not** open public issues for security vulnerabilities, exploit details, private keys, or RPC cookies. Report privately using GitHub Security Advisories on [`buildquietly11/arc-node-installer`](https://github.com/buildquietly11/arc-node-installer/security/advisories/new).

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# scripts/bundle.sh — Deterministically bundle johanf11/arc-node-installer into
+# scripts/bundle.sh — Deterministically bundle buildquietly11/arc-node-installer into
 # standalone release assets:
 #   - dist/install.sh      (self-contained single-file installer for curl | bash)
 #   - dist/arc-node        (self-contained standalone CLI executable)
@@ -352,7 +352,7 @@ cat <<EOF_MANIFEST > "$STAGED_JSON"
   "version": "${RELEASE_VERSION}",
   "primary_algorithm": "blake2b-256",
   "secondary_algorithm": "sha256",
-  "repository": "johanf11/arc-node-installer",
+  "repository": "buildquietly11/arc-node-installer",
   "knots_version": "${KNOTS_VER}",
   "ratum_version": "${RATUM_VER}",
   "assets": {

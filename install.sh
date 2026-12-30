@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # install.sh — Sovereign XBT (Blake2b) Bitcoin Knots 29.4.3+ & ratum-gateway installer
-# for Arc Mining Pool (https://github.com/johanf11/arc-node-installer).
+# for Arc Mining Pool (https://github.com/buildquietly11/arc-node-installer).
 # Compatible with stock macOS /bin/bash 3.2.57+ and Linux/WSL2 Bash.
 
 set -euo pipefail
