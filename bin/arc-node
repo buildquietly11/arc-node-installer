@@ -237,6 +237,7 @@ _arc_load_state_env() {
       ARC_POOL_MODE) ARC_POOL_MODE="$val" ;;
       ARC_POOL_HOST) ARC_POOL_HOST="$val" ;;
       ARC_POOL_PORT) ARC_POOL_PORT="$val" ;;
+      ARC_POOL_URL) ARC_POOL_URL="$val" ;;
       ARC_DASHBOARD_URL) ARC_DASHBOARD_URL="$val" ;;
       ARC_ENABLE_CHARITY_SPLIT) ARC_ENABLE_CHARITY_SPLIT="$val" ;;
       ARC_CHARITY_ADDRESS) ARC_CHARITY_ADDRESS="$val" ;;
@@ -1183,7 +1184,7 @@ cmd_switch_pool() {
     export ARC_POOL_HOST="$new_host"
     export ARC_POOL_PORT="$new_port"
     export ARC_POOL_PUBKEY="$new_pubkey"
-    export ARC_DASHBOARD_URL="${new_url:-$ARC_DASHBOARD_URL}"
+    export ARC_POOL_URL="$new_url"
     export ARC_COOKIE_FILE="${ARC_CLI_KNOTS_DIR}/.cookie"
     export ARC_SUBMITBLOCKS_DIR="${ARC_CLI_LOGS_DIR}/submitted_blocks"
     export ARC_GATEWAY_LOG_FILE="${ARC_CLI_LOGS_DIR}/ratum-gateway.log"
@@ -1197,9 +1198,7 @@ cmd_switch_pool() {
   export ARC_POOL_MODE="$new_mode"
   export ARC_POOL_HOST="$new_host"
   export ARC_POOL_PORT="$new_port"
-  if [ -n "$new_url" ]; then
-    export ARC_DASHBOARD_URL="$new_url"
-  fi
+  export ARC_POOL_URL="$new_url"
   arc_write_state_env "$ARC_CLI_STATE_ENV" || return 1
 
   if [ "$no_restart" != "true" ]; then
