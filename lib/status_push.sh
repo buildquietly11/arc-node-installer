@@ -283,11 +283,11 @@ arc_build_status_payload() {
   # Read-only solo/local mining telemetry from ratum-gateway (strictly sanitized).
   local re_iso='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$'
   mining_handshake_json="null"
-  if [[ "${ARC_STATUS_MINING_HANDSHAKE_AT:-}" =~ $re_iso ]]; then
+  if [ -n "${ARC_STATUS_MINING_HANDSHAKE_AT:-}" ] && printf '%s' "$ARC_STATUS_MINING_HANDSHAKE_AT" | grep -Eq "$re_iso"; then
     mining_handshake_json="$(printf '"%s"' "$(_arc_json_escape "$ARC_STATUS_MINING_HANDSHAKE_AT")")"
   fi
   mining_last_job_json="null"
-  if [[ "${ARC_STATUS_MINING_LAST_JOB_AT:-}" =~ $re_iso ]]; then
+  if [ -n "${ARC_STATUS_MINING_LAST_JOB_AT:-}" ] && printf '%s' "$ARC_STATUS_MINING_LAST_JOB_AT" | grep -Eq "$re_iso"; then
     mining_last_job_json="$(printf '"%s"' "$(_arc_json_escape "$ARC_STATUS_MINING_LAST_JOB_AT")")"
   fi
   mining_accepted="$(_arc_sp_uint "${ARC_STATUS_MINING_ACCEPTED_SHARES:-0}")"
