@@ -314,6 +314,8 @@ Commands:
     --pool-pubkey <128-hex>      Pool DATUM v3 pubkey (128 hex chars)
     --pool-url <url>             Optional pool dashboard URL
     --no-restart                 Update config without restarting ratum-gateway
+  set-tunnel [<host:port>|--ngrok|--clear]
+                                 Update Stratum tunnel endpoint (auto-detects ngrok on 127.0.0.1:4040)
   logs [knots|gateway|tunnel] [-n <lines>] [--no-follow]
                                  Stream service logs (default: gateway, 50 lines)
   start [knots|gateway|tunnel|all]
@@ -1215,6 +1217,158 @@ cmd_switch_pool() {
   return 0
 }
 
+cmd_set_tunnel() {
+  local action=""
+  local raw_ep=""
+
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --ngrok)
+        if [ -n "$action" ] && [ "$action" != "ngrok" ]; then
+          _log_err "Conflicting options for set-tunnel."
+          return 1
+        fi
+        action="ngrok"; shift ;;
+      --clear)
+        if [ -n "$action" ] && [ "$action" != "clear" ]; then
+          _log_err "Conflicting options for set-tunnel."
+          return 1
+        fi
+        action="clear"; shift ;;
+      -h|--help)
+        printf 'Usage: arc-node set-tunnel [<host:port> | --ngrok | --clear]\n'
+        return 0 ;;
+      -*)
+        _log_err "Unknown set-tunnel option: $1"
+        return 1 ;;
+      *)
+        if [ -n "$action" ]; then
+          _log_err "Unexpected argument for set-tunnel: $1"
+          return 1
+        fi
+        action="set"
+        raw_ep="$1"
+        shift ;;
+    esac
+  done
+
+  if [ -z "$action" ]; then
+    action="ngrok"
+  fi
+
+  if ! _arc_load_state_env; then
+    _log_err "No state.env found at ${ARC_CLI_STATE_ENV}. Run install.sh first."
+    return 1
+  fi
+
+  if [ "$action" = "clear" ]; then
+    export ARC_TUNNEL_MODE="none"
+    export ARC_TUNNEL_ENDPOINT=""
+    arc_write_state_env "$ARC_CLI_STATE_ENV" || return 1
+    _arc_collect_and_push_status
+    _log_ok "Tunnel endpoint cleared (ARC_TUNNEL_MODE=none)."
+    if [ "${ARC_TELEMETRY_DISABLED:-false}" != "true" ] && [ -n "${ARC_NODE_PAIR_CODE:-}" ]; then
+      printf '  Dashboard    : %s/my-node?code=%s\n' "${ARC_DASHBOARD_URL%/}" "$ARC_NODE_PAIR_CODE"
+    fi
+    return 0
+  fi
+
+  if [ "$action" = "ngrok" ]; then
+    local curl_bin="${ARC_TEST_CURL_BIN:-curl}"
+    if ! command -v "$curl_bin" >/dev/null 2>&1; then
+      _log_err "curl is required to query the local ngrok API."
+      return 1
+    fi
+    if ! command -v jq >/dev/null 2>&1; then
+      _log_err "jq is required to parse the local ngrok API response."
+      return 1
+    fi
+    local tunnels_json detected_url
+    tunnels_json="$("$curl_bin" -fsS --max-time 2 http://127.0.0.1:4040/api/tunnels 2>/dev/null || true)"
+    if [ -n "$tunnels_json" ]; then
+      detected_url="$(printf '%s' "$tunnels_json" | jq -r '
+        (
+          [.tunnels[]? | select(((.proto // "") == "tcp" or ((.public_url // "") | startswith("tcp://"))) and ((.config.addr // "" | tostring) | test("(^|:)23334$")))]
+          | .[0].public_url
+        ) // (
+          [.tunnels[]? | select((.proto // "") == "tcp" or ((.public_url // "") | startswith("tcp://")))]
+          | .[0].public_url
+        ) // empty
+      ' 2>/dev/null || true)"
+    else
+      detected_url=""
+    fi
+    if [ -z "$detected_url" ]; then
+      printf 'No active ngrok TCP tunnel found. Run "ngrok tcp 23334" first, or pass "arc-node set-tunnel <host:port>".\n' >&2
+      return 1
+    fi
+    raw_ep="$detected_url"
+  fi
+
+  case "$raw_ep" in
+    *[[:cntrl:]]*|*[[:space:]]*)
+      _log_err "Invalid tunnel endpoint: whitespace or control characters are not allowed."
+      return 1 ;;
+  esac
+
+  local low_ep
+  low_ep="$(printf '%s' "$raw_ep" | tr '[:upper:]' '[:lower:]')"
+  case "$low_ep" in
+    stratum+tcp://*) raw_ep="${raw_ep#??????????????}" ;;
+    tcp://*)         raw_ep="${raw_ep#??????}" ;;
+    *://*)
+      _log_err "Unsupported tunnel scheme in '${raw_ep}' (expected host:port, tcp://host:port, or stratum+tcp://host:port)."
+      return 1 ;;
+  esac
+  raw_ep="${raw_ep%/}"
+
+  case "$raw_ep" in
+    *:*) ;;
+    *)
+      _log_err "Invalid tunnel endpoint '${raw_ep}' (expected <host:port>)."
+      return 1 ;;
+  esac
+
+  local host port
+  host="${raw_ep%:*}"
+  port="${raw_ep##*:}"
+
+  if ! _arc_is_valid_host "$host"; then
+    _log_err "Invalid tunnel host: ${host}"
+    return 1
+  fi
+  if type _arc_sp_is_private_or_local_host >/dev/null 2>&1 && _arc_sp_is_private_or_local_host "$host"; then
+    _log_err "Refusing private, loopback, or local tunnel host: ${host}"
+    return 1
+  fi
+  if ! [[ "$port" =~ ^[0-9]+$ ]] || [ "$(( 10#$port ))" -lt 1 ] || [ "$(( 10#$port ))" -gt 65535 ]; then
+    _log_err "Invalid tunnel port: ${port} (expected integer 1..65535)."
+    return 1
+  fi
+  port="$(( 10#$port ))"
+
+  local low_host
+  low_host="$(printf '%s' "$host" | tr '[:upper:]' '[:lower:]')"
+  case "$low_host" in
+    *.ngrok.io|*.ngrok.app)
+      if [ "$port" -eq 23334 ]; then
+        _log_warn "Port 23334 is your local Stratum port, not ngrok's assigned public forwarding port (check 'ngrok tcp 23334' output or run 'arc-node set-tunnel --ngrok')."
+      fi
+      ;;
+  esac
+
+  export ARC_TUNNEL_MODE="custom"
+  export ARC_TUNNEL_ENDPOINT="${host}:${port}"
+  arc_write_state_env "$ARC_CLI_STATE_ENV" || return 1
+  _arc_collect_and_push_status
+
+  _log_ok "Tunnel endpoint set to ${ARC_TUNNEL_ENDPOINT} (stratum+tcp://${ARC_TUNNEL_ENDPOINT})."
+  if [ "${ARC_TELEMETRY_DISABLED:-false}" != "true" ] && [ -n "${ARC_NODE_PAIR_CODE:-}" ]; then
+    printf '  Dashboard    : %s/my-node?code=%s\n' "${ARC_DASHBOARD_URL%/}" "$ARC_NODE_PAIR_CODE"
+  fi
+  return 0
+}
+
 cmd_logs() {
   local svc="gateway"
   local lines="50"
@@ -1461,6 +1615,7 @@ main() {
     verify)      cmd_verify "${rest[@]+"${rest[@]}"}" ;;
     watch)       cmd_watch "${rest[@]+"${rest[@]}"}" ;;
     switch-pool) cmd_switch_pool "${rest[@]+"${rest[@]}"}" ;;
+    set-tunnel)  cmd_set_tunnel "${rest[@]+"${rest[@]}"}" ;;
     logs)        cmd_logs "${rest[@]+"${rest[@]}"}" ;;
     start)       cmd_service start "${rest[@]+"${rest[@]}"}" ;;
     stop)        cmd_service stop "${rest[@]+"${rest[@]}"}" ;;

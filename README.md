@@ -41,6 +41,7 @@ arc-node status --json       # Zero-secret ADR-010 JSON status (for GUIs/scripts
 arc-node link --open         # Open your paired read-only /my-node status page
 arc-node verify --mode live  # 5-stage node, RPC, template, and Stratum check
 arc-node rental-card         # Print Before-You-Rent benchmarks & Stratum order card
+arc-node set-tunnel          # Auto-detect active ngrok TCP endpoint (or pass host:port / --clear)
 arc-node logs gateway        # Stream ratum-gateway logs (or: knots, tunnel)
 
 # Zero lock-in: switch pools or go 100% solo locally anytime
@@ -50,6 +51,25 @@ arc-node switch-pool custom --pool-host <host> --pool-port <port> --pool-pubkey 
 ```
 
 > **Shrike Wallet Users:** Your pruned node stores its chainstate in `~/.arcxbt/knots` (local mode) with loopback JSON-RPC on `127.0.0.1:8332`. Uninstalling (`arc-node uninstall`) preserves `~/.arcxbt/knots` by default unless `--purge-data` is explicitly confirmed.
+
+---
+
+## Restarting Your Node & ngrok
+
+When you restart `ngrok tcp 23334` (or change your VPS/port-forward endpoint), ngrok assigns a new public forwarding port. Update `state.env` and push a fresh `/my-node` heartbeat without manually editing config files:
+
+```bash
+# Auto-detect active ngrok TCP tunnel from http://127.0.0.1:4040/api/tunnels
+arc-node set-tunnel
+
+# Or pass an explicit endpoint (tcp:// and stratum+tcp:// schemes are stripped cleanly)
+arc-node set-tunnel 0.tcp.ngrok.io:27721
+
+# Clear custom tunnel endpoint (resets ARC_TUNNEL_MODE="none")
+arc-node set-tunnel --clear
+```
+
+> **Note:** Always use ngrok's assigned public forwarding port (e.g., `27721`), not your local Stratum port (`23334`).
 
 ---
 

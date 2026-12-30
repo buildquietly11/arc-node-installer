@@ -1409,4 +1409,158 @@ EOF_GW_CURL
   ' >/dev/null
 }
 
+@test "arc-node: set-tunnel parses host:port, tcp://, stratum+tcp://, warns on ngrok:23334, and writes 0600 state.env" {
+  local st_dir="${TEST_TMP}/set-tunnel-explicit"
+  local mock_curl="${TEST_TMP}/mock-curl-set-tunnel"
+  local curl_log="${TEST_TMP}/set-tunnel-curl.log"
+
+  cat > "$mock_curl" <<'EOF_MOCK'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "${ARC_ST_CURL_LOG}"
+exit 0
+EOF_MOCK
+  chmod +x "$mock_curl"
+
+  ARC_SKIP_DOWNLOAD=1 ARC_SKIP_LOCAL_SYMLINK=1 \
+    bash "${REPO_ROOT}/install.sh" --non-interactive --no-launch --no-browser \
+      --pool-mode pool --pool-pubkey "$VALID_PUBKEY" \
+      --config-dir "$st_dir" --address "$VALID_P2WPKH" --worker st-rig >/dev/null
+
+  # Plain host:port
+  run env ARC_TEST_CURL_BIN="$mock_curl" ARC_ST_CURL_LOG="$curl_log" \
+    "${st_dir}/bin/arc-node" --config-dir "$st_dir" set-tunnel "0.tcp.ngrok.io:27721"
+  [ "$status" -eq 0 ]
+  [ "$(file_mode "${st_dir}/config/state.env")" = "600" ]
+  grep -Fq "ARC_TUNNEL_MODE='custom'" "${st_dir}/config/state.env"
+  grep -Fq "ARC_TUNNEL_ENDPOINT='0.tcp.ngrok.io:27721'" "${st_dir}/config/state.env"
+  [[ "$output" == *"/my-node?code=ARC-"* ]]
+  grep -Fq '/api/node-status' "$curl_log"
+
+  # tcp:// scheme stripped
+  run env ARC_TEST_CURL_BIN="$mock_curl" ARC_ST_CURL_LOG="$curl_log" \
+    "${st_dir}/bin/arc-node" --config-dir "$st_dir" set-tunnel "tcp://2.tcp.ngrok.io:18442"
+  [ "$status" -eq 0 ]
+  grep -Fq "ARC_TUNNEL_ENDPOINT='2.tcp.ngrok.io:18442'" "${st_dir}/config/state.env"
+
+  # stratum+tcp:// scheme stripped + warning on *.ngrok.io:23334
+  run env ARC_TEST_CURL_BIN="$mock_curl" ARC_ST_CURL_LOG="$curl_log" \
+    "${st_dir}/bin/arc-node" --config-dir "$st_dir" set-tunnel "stratum+tcp://4.tcp.ngrok.io:23334"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"local Stratum port"* ]]
+  grep -Fq "ARC_TUNNEL_ENDPOINT='4.tcp.ngrok.io:23334'" "${st_dir}/config/state.env"
+}
+
+@test "arc-node: set-tunnel rejects loopback, private, invalid hosts and out-of-range ports" {
+  local st_dir="${TEST_TMP}/set-tunnel-invalid"
+
+  ARC_SKIP_DOWNLOAD=1 ARC_SKIP_LOCAL_SYMLINK=1 \
+    bash "${REPO_ROOT}/install.sh" --non-interactive --no-launch --no-browser --no-telemetry \
+      --pool-mode pool --pool-pubkey "$VALID_PUBKEY" \
+      --config-dir "$st_dir" --address "$VALID_P2WPKH" --worker st-inv >/dev/null
+
+  for bad_ep in \
+    "127.0.0.1:27721" \
+    "localhost:27721" \
+    "192.168.1.50:27721" \
+    "10.0.0.1:27721" \
+    "100.64.0.1:27721" \
+    "bad host:27721" \
+    "0.tcp.ngrok.io:0" \
+    "0.tcp.ngrok.io:65536" \
+    "0.tcp.ngrok.io:abc" \
+    "0.tcp.ngrok.io" \
+    "http://0.tcp.ngrok.io:27721"
+  do
+    run "${st_dir}/bin/arc-node" --config-dir "$st_dir" set-tunnel "$bad_ep"
+    [ "$status" -ne 0 ]
+  done
+}
+
+@test "arc-node: set-tunnel auto-detects from mocked 127.0.0.1:4040/api/tunnels and hints when offline" {
+  local st_dir="${TEST_TMP}/set-tunnel-ngrok"
+  local mock_curl="${TEST_TMP}/mock-curl-ngrok"
+  local curl_log="${TEST_TMP}/ngrok-curl.log"
+
+  cat > "$mock_curl" <<'EOF_MOCK'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "${ARC_NGROK_CURL_LOG}"
+case "$*" in
+  *"http://127.0.0.1:4040/api/tunnels"*)
+    if [ "${ARC_NGROK_OFFLINE:-false}" = "true" ]; then
+      exit 7
+    fi
+    cat <<'JSON'
+{"tunnels":[
+  {"name":"other","proto":"tcp","public_url":"tcp://9.tcp.ngrok.io:11111","config":{"addr":"localhost:9000"}},
+  {"name":"stratum","proto":"tcp","public_url":"tcp://6.tcp.ngrok.io:29876","config":{"addr":"localhost:23334"}}
+]}
+JSON
+    exit 0
+    ;;
+  *"/api/node-status"*)
+    exit 0
+    ;;
+esac
+exit 0
+EOF_MOCK
+  chmod +x "$mock_curl"
+
+  ARC_SKIP_DOWNLOAD=1 ARC_SKIP_LOCAL_SYMLINK=1 \
+    bash "${REPO_ROOT}/install.sh" --non-interactive --no-launch --no-browser \
+      --pool-mode pool --pool-pubkey "$VALID_PUBKEY" \
+      --config-dir "$st_dir" --address "$VALID_P2WPKH" --worker st-ngrok >/dev/null
+
+  # Offline ngrok prints clear 1-line hint
+  run env ARC_TEST_CURL_BIN="$mock_curl" ARC_NGROK_CURL_LOG="$curl_log" ARC_NGROK_OFFLINE="true" \
+    "${st_dir}/bin/arc-node" --config-dir "$st_dir" set-tunnel
+  [ "$status" -ne 0 ]
+  [[ "$output" == *'No active ngrok TCP tunnel found. Run "ngrok tcp 23334" first, or pass "arc-node set-tunnel <host:port>".'* ]]
+
+  # Online ngrok prefers tunnel targeting port 23334
+  run env ARC_TEST_CURL_BIN="$mock_curl" ARC_NGROK_CURL_LOG="$curl_log" \
+    "${st_dir}/bin/arc-node" --config-dir "$st_dir" set-tunnel
+  [ "$status" -eq 0 ]
+  grep -Fq "ARC_TUNNEL_MODE='custom'" "${st_dir}/config/state.env"
+  grep -Fq "ARC_TUNNEL_ENDPOINT='6.tcp.ngrok.io:29876'" "${st_dir}/config/state.env"
+  [[ "$output" == *"/my-node?code=ARC-"* ]]
+  grep -Fq '/api/node-status' "$curl_log"
+
+  # Explicit --ngrok flag works identically
+  run env ARC_TEST_CURL_BIN="$mock_curl" ARC_NGROK_CURL_LOG="$curl_log" \
+    "${st_dir}/bin/arc-node" --config-dir "$st_dir" set-tunnel --ngrok
+  [ "$status" -eq 0 ]
+  grep -Fq "ARC_TUNNEL_ENDPOINT='6.tcp.ngrok.io:29876'" "${st_dir}/config/state.env"
+}
+
+@test "arc-node: set-tunnel --clear resets tunnel mode and endpoint" {
+  local st_dir="${TEST_TMP}/set-tunnel-clear"
+  local mock_curl="${TEST_TMP}/mock-curl-clear"
+  local curl_log="${TEST_TMP}/clear-curl.log"
+
+  cat > "$mock_curl" <<'EOF_MOCK'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "${ARC_CLEAR_CURL_LOG}"
+exit 0
+EOF_MOCK
+  chmod +x "$mock_curl"
+
+  ARC_SKIP_DOWNLOAD=1 ARC_SKIP_LOCAL_SYMLINK=1 \
+    bash "${REPO_ROOT}/install.sh" --non-interactive --no-launch --no-browser \
+      --pool-mode pool --pool-pubkey "$VALID_PUBKEY" \
+      --tunnel-mode custom --tunnel-endpoint "0.tcp.ngrok.io:27721" \
+      --config-dir "$st_dir" --address "$VALID_P2WPKH" --worker st-clr >/dev/null
+
+  grep -Fq "ARC_TUNNEL_ENDPOINT='0.tcp.ngrok.io:27721'" "${st_dir}/config/state.env"
+
+  run env ARC_TEST_CURL_BIN="$mock_curl" ARC_CLEAR_CURL_LOG="$curl_log" \
+    "${st_dir}/bin/arc-node" --config-dir "$st_dir" set-tunnel --clear
+  [ "$status" -eq 0 ]
+  [ "$(file_mode "${st_dir}/config/state.env")" = "600" ]
+  grep -Fq "ARC_TUNNEL_MODE='none'" "${st_dir}/config/state.env"
+  grep -Fq "ARC_TUNNEL_ENDPOINT=''" "${st_dir}/config/state.env"
+  ! grep -Fq '0.tcp.ngrok.io:27721' "${st_dir}/config/state.env"
+  grep -Fq '/api/node-status' "$curl_log"
+}
+
+
 

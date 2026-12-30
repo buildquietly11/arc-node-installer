@@ -36,7 +36,7 @@ Remind me of the key guardrails from `arc-node rental-card` before spending:
 - Always use `stratum+tcp://<host>:<port>` and a Blake2b-compatible marketplace (MiningRigRentals `Blake2b` or TideHash).
 
 Step 5 — Day-2 Commands:
-Show me how to inspect logs (`arc-node logs gateway` / `arc-node logs knots`), switch pools with zero lock-in (`arc-node switch-pool solo` or `arc-node switch-pool arc`), or cleanly uninstall while preserving blockchain data (`arc-node uninstall`).
+Show me how to inspect logs (`arc-node logs gateway` / `arc-node logs knots`), update my ngrok or custom tunnel endpoint (`arc-node set-tunnel` / `arc-node set-tunnel <host:port>` / `arc-node set-tunnel --clear`), switch pools with zero lock-in (`arc-node switch-pool solo` or `arc-node switch-pool arc`), or cleanly uninstall while preserving blockchain data (`arc-node uninstall`).
 ```
 
 ---
