@@ -398,8 +398,10 @@ _arc_collect_status_vars() {
       fi
 
       if command -v jq >/dev/null 2>&1; then
-        ARC_STATUS_MINING_ACCEPTED_SHARES="$(printf '%s' "$gw_json" | jq -r '(.accepted_shares_total // .accepted_shares // .shares_accepted // .valid_shares // .stratum.accepted_shares // 0) | if type == "number" then floor else 0 end' 2>/dev/null || printf '0')"
-        ARC_STATUS_MINING_REJECTED_SHARES="$(printf '%s' "$gw_json" | jq -r '(.rejected_stale_shares // .rejected_shares // .stale_shares // .shares_rejected // .stratum.rejected_shares // 0) | if type == "number" then floor else 0 end' 2>/dev/null || printf '0')"
+        local now_iso
+        now_iso="$(date -u '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || printf '')"
+        ARC_STATUS_MINING_ACCEPTED_SHARES="$(printf '%s' "$gw_json" | jq -r '(.accepted_shares_total // .shares_accepted.count // .accepted_shares // .shares_accepted // .valid_shares // .stratum.accepted_shares // 0) | if type == "number" then floor else 0 end' 2>/dev/null || printf '0')"
+        ARC_STATUS_MINING_REJECTED_SHARES="$(printf '%s' "$gw_json" | jq -r '(.rejected_stale_shares // .shares_rejected.count // .rejected_shares // .stale_shares // .shares_rejected // .stratum.rejected_shares // 0) | if type == "number" then floor else 0 end' 2>/dev/null || printf '0')"
         ARC_STATUS_MINING_HASHRATE_THS="$(printf '%s' "$gw_json" | jq -r '
           if (.hashrate_ths_realtime | type) == "number" then .hashrate_ths_realtime
           elif (.hashrate_ths | type) == "number" then .hashrate_ths
@@ -408,8 +410,20 @@ _arc_collect_status_vars() {
           elif (.hashrate_hs | type) == "number" then (.hashrate_hs / 1000000000000)
           else 0 end
         ' 2>/dev/null || printf '0')"
-        ARC_STATUS_MINING_HANDSHAKE_AT="$(printf '%s' "$gw_json" | jq -r '(.handshake_at // .connected_at // .stratum.handshake_at // "") | if type == "string" then . else "" end' 2>/dev/null || printf '')"
-        ARC_STATUS_MINING_LAST_JOB_AT="$(printf '%s' "$gw_json" | jq -r '(.last_job_at // .last_template_at // .stratum.last_job_at // "") | if type == "string" then . else "" end' 2>/dev/null || printf '')"
+        ARC_STATUS_MINING_HANDSHAKE_AT="$(printf '%s' "$gw_json" | jq -r --arg now "$now_iso" '
+          if (.handshake_at | type) == "string" and (.handshake_at | length) > 0 then .handshake_at
+          elif (.connected_at | type) == "string" and (.connected_at | length) > 0 then .connected_at
+          elif (.stratum.handshake_at | type) == "string" and (.stratum.handshake_at | length) > 0 then .stratum.handshake_at
+          elif ((.stratum.connections // 0) > 0) or ((.stratum.subscriptions // 0) > 0) then $now
+          else "" end
+        ' 2>/dev/null || printf '')"
+        ARC_STATUS_MINING_LAST_JOB_AT="$(printf '%s' "$gw_json" | jq -r --arg now "$now_iso" '
+          if (.last_job_at | type) == "string" and (.last_job_at | length) > 0 then .last_job_at
+          elif (.last_template_at | type) == "string" and (.last_template_at | length) > 0 then .last_template_at
+          elif (.stratum.last_job_at | type) == "string" and (.stratum.last_job_at | length) > 0 then .stratum.last_job_at
+          elif (.job != null) and (((.stratum.subscriptions // 0) > 0) or ((.stratum.hashrate_ths // 0) > 0)) then $now
+          else "" end
+        ' 2>/dev/null || printf '')"
 
         local share_age
         share_age="$(printf '%s' "$gw_json" | jq -r '(.last_share_age_sec // .stratum.last_share_age_sec // null) | if type == "number" then (floor | tostring) else "" end' 2>/dev/null || printf '')"
@@ -427,7 +441,7 @@ _arc_collect_status_vars() {
         ARC_STATUS_MINING_LAST_SHARE_AGE_SEC="$share_age"
 
         local gw_has_tpl
-        gw_has_tpl="$(printf '%s' "$gw_json" | jq -r 'if (.serving_templates == true) or ((.last_job_at // .last_template_at // .job_id // .template_height) != null) then "true" else "false" end' 2>/dev/null || printf 'false')"
+        gw_has_tpl="$(printf '%s' "$gw_json" | jq -r 'if (.serving_templates == true) or ((.last_job_at // .last_template_at // .job_id // .template_height // .job.height) != null) then "true" else "false" end' 2>/dev/null || printf 'false')"
         if [ "$gw_has_tpl" = "true" ] || [ "$ARC_STATUS_NODE_SYNCED" = "true" ]; then
           ARC_STATUS_GW_SERVING_TEMPLATES="true"
         fi
