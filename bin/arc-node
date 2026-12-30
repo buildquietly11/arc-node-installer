@@ -339,6 +339,8 @@ _arc_collect_status_vars() {
   ARC_STATUS_GW_RUNNING="false"
   ARC_STATUS_GW_POOL_CONNECTED="false"
   ARC_STATUS_GW_SERVING_TEMPLATES="false"
+  ARC_STATUS_GW_POOL_HOST=""
+  ARC_STATUS_GW_POOL_URL=""
   ARC_STATUS_STRATUM_READY="false"
   ARC_STATUS_MINING_HANDSHAKE_AT=""
   ARC_STATUS_MINING_LAST_JOB_AT=""
@@ -440,10 +442,21 @@ _arc_collect_status_vars() {
         fi
         ARC_STATUS_MINING_LAST_SHARE_AGE_SEC="$share_age"
 
-        local gw_has_tpl
+        local gw_has_tpl gw_live_host gw_live_url
+        gw_live_host="$(printf '%s' "$gw_json" | jq -r 'if (.pool_host | type) == "string" and (.pool_host | length) > 0 then .pool_host else "" end' 2>/dev/null || printf '')"
+        gw_live_url="$(printf '%s' "$gw_json" | jq -r 'if (.pool_url | type) == "string" and (.pool_url | length) > 0 then .pool_url else "" end' 2>/dev/null || printf '')"
+        if [ -n "$gw_live_host" ]; then
+          ARC_STATUS_GW_POOL_HOST="$gw_live_host"
+        fi
+        if [ -n "$gw_live_url" ]; then
+          ARC_STATUS_GW_POOL_URL="$gw_live_url"
+        fi
         gw_has_tpl="$(printf '%s' "$gw_json" | jq -r 'if (.serving_templates == true) or ((.last_job_at // .last_template_at // .job_id // .template_height // .job.height) != null) then "true" else "false" end' 2>/dev/null || printf 'false')"
         if [ "$gw_has_tpl" = "true" ] || [ "$ARC_STATUS_NODE_SYNCED" = "true" ]; then
           ARC_STATUS_GW_SERVING_TEMPLATES="true"
+        fi
+        if [ "$ARC_STATUS_GW_POOL_CONNECTED" != "true" ] && [ -n "$gw_live_host" ] && [ "$gw_has_tpl" = "true" ]; then
+          ARC_STATUS_GW_POOL_CONNECTED="true"
         fi
       elif [ "$ARC_STATUS_NODE_SYNCED" = "true" ]; then
         ARC_STATUS_GW_SERVING_TEMPLATES="true"
@@ -512,6 +525,8 @@ cmd_status() {
     ARC_STATUS_GW_RUNNING="$ARC_STATUS_GW_RUNNING" \
     ARC_STATUS_GW_POOL_CONNECTED="$ARC_STATUS_GW_POOL_CONNECTED" \
     ARC_STATUS_GW_SERVING_TEMPLATES="$ARC_STATUS_GW_SERVING_TEMPLATES" \
+    ARC_STATUS_GW_POOL_HOST="$ARC_STATUS_GW_POOL_HOST" \
+    ARC_STATUS_GW_POOL_URL="$ARC_STATUS_GW_POOL_URL" \
     ARC_STATUS_STRATUM_READY="$ARC_STATUS_STRATUM_READY" \
     ARC_STATUS_MINING_HANDSHAKE_AT="$ARC_STATUS_MINING_HANDSHAKE_AT" \
     ARC_STATUS_MINING_LAST_JOB_AT="$ARC_STATUS_MINING_LAST_JOB_AT" \
@@ -590,6 +605,8 @@ _arc_collect_and_push_status() {
   ARC_STATUS_GW_RUNNING="$ARC_STATUS_GW_RUNNING" \
   ARC_STATUS_GW_POOL_CONNECTED="$ARC_STATUS_GW_POOL_CONNECTED" \
   ARC_STATUS_GW_SERVING_TEMPLATES="$ARC_STATUS_GW_SERVING_TEMPLATES" \
+  ARC_STATUS_GW_POOL_HOST="$ARC_STATUS_GW_POOL_HOST" \
+  ARC_STATUS_GW_POOL_URL="$ARC_STATUS_GW_POOL_URL" \
   ARC_STATUS_STRATUM_READY="$ARC_STATUS_STRATUM_READY" \
   ARC_STATUS_MINING_HANDSHAKE_AT="$ARC_STATUS_MINING_HANDSHAKE_AT" \
   ARC_STATUS_MINING_LAST_JOB_AT="$ARC_STATUS_MINING_LAST_JOB_AT" \
@@ -698,6 +715,7 @@ cmd_watch() {
   printf '  Pool Dashboard     : %s/?miner=%s\n\n' "${ARC_DASHBOARD_URL%/}" "$ARC_ADDRESS"
 
   while [ "$watch_stop" != "true" ]; do
+    _arc_load_state_env >/dev/null 2>&1 || true
     local now_utc gw_state miner_local pool_state
     now_utc="$(date -u '+%H:%M:%SZ')"
     gw_state="offline"

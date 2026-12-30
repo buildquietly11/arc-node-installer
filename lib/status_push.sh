@@ -231,9 +231,22 @@ arc_build_status_payload() {
   if [ "$pool_mode" = "solo" ]; then
     pool_host=""
   else
-    pool_host="${ARC_POOL_HOST:-datum.arcxbt.com}"
+    pool_host="${ARC_STATUS_GW_POOL_HOST:-${ARC_POOL_HOST:-datum.arcxbt.com}}"
   fi
   pool_port="$(_arc_sp_uint "${ARC_POOL_PORT:-23335}")"
+  local raw_pool_url="" pool_url_json="null"
+  if [ "$pool_mode" != "solo" ]; then
+    raw_pool_url="${ARC_STATUS_GW_POOL_URL:-${ARC_POOL_URL:-}}"
+    if [ -n "$raw_pool_url" ] && [ "${#raw_pool_url}" -le 256 ]; then
+      if printf '%s' "$raw_pool_url" | grep -Eq '^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[A-Za-z0-9._~:/?#\[\]@!$&'"'"'()*+,;=%-]*)?$'; then
+        local url_host
+        url_host="$(printf '%s' "$raw_pool_url" | sed -E 's|^https://([^/:]+).*|\1|')"
+        if [ -n "$url_host" ] && ! _arc_sp_is_private_or_local_host "$url_host"; then
+          pool_url_json="$(printf '"%s"' "$(_arc_json_escape "$raw_pool_url")")"
+        fi
+      fi
+    fi
+  fi
   ratum_ver="${ARC_RATUM_VERSION:-0.1.74}"
 
   stratum_ready="$(_arc_sp_bool "${ARC_STATUS_STRATUM_READY:-false}")"
@@ -371,6 +384,7 @@ arc_build_status_payload() {
     "pool_mode": "${pool_mode}",
     "pool_host": "${esc_pool_host}",
     "pool_port": ${pool_port},
+    "pool_url": ${pool_url_json},
     "ratum_version": "${esc_ratum}"
   },
   "stratum": {
