@@ -445,6 +445,7 @@ _arc_collect_status_vars() {
 
         local gw_has_tpl gw_live_host gw_live_url
         gw_live_host="$(printf '%s' "$gw_json" | jq -r 'if (.pool_host | type) == "string" and (.pool_host | length) > 0 then .pool_host else "" end' 2>/dev/null || printf '')"
+        gw_live_host="${gw_live_host%%:*}"
         gw_live_url="$(printf '%s' "$gw_json" | jq -r 'if (.pool_url | type) == "string" and (.pool_url | length) > 0 then .pool_url else "" end' 2>/dev/null || printf '')"
         if [ -n "$gw_live_host" ]; then
           ARC_STATUS_GW_POOL_HOST="$gw_live_host"
