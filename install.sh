@@ -193,7 +193,7 @@ _print_economics_and_card() {
     Max Bid Ceiling  : <= 3,252 - 3,312 sats/TH/day (+20% cap; 3% fee, 75-90% eff.)
     Pool vs Solo     : At 100 TH/s, solo E[T] ~70.5h. Pooling smooths variance.
 
-  --- COPY INTO MININGRIGRENTALS (Blake2B) / TIDEHASH / ROUTEHASH / ASIC ---
+  --- COPY INTO MININGRIGRENTALS (Blake2b) / TIDEHASH / ASIC ---
     Stratum URL : stratum+tcp://${display_host}:${display_port}
     Pool Host   : ${display_host}
     Port        : ${display_port}
@@ -509,7 +509,7 @@ main() {
     if [ "$interactive" = "true" ]; then
       local src_choice=""
       _log_info "Step 3 of 5 — Where is your Blake2b hashrate coming from?"
-      printf '  [1] Purchased Spot Hash (MiningRigRentals Blake2B / TideHash / RouteHash) [default]\n'
+      printf '  [1] Purchased Spot Hash (MiningRigRentals Blake2b / TideHash) [default]\n'
       printf '  [2] Physical Blake2b ASIC on home network (Goldshell SC / Antminer A3 / iBeLink BM-S3)\n'
       printf '  [3] Local GPU / test miner on this computer (Blake2bCudaMiner)\n'
       printf '  [4] Dedicated Cloud Node / VPS (--mode vps)\n'

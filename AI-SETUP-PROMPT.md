@@ -23,7 +23,7 @@ Once the dry run looks clean, have me run the installer (which verifies pinned S
   bash install.sh --address <MY_PUBLIC_XBT_ADDRESS> --worker <MY_WORKER_NAME>
 
 Step 3 — Pre-Spend Verification:
-Before I point any Blake2b ASIC or rent any spot hashrate (MiningRigRentals Blake2B, TideHash, or RouteHash), have me run:
+Before I point any Blake2b ASIC or rent any spot hashrate (MiningRigRentals Blake2b or TideHash), have me run:
   arc-node status
   arc-node verify --mode live
   arc-node rental-card
@@ -33,7 +33,7 @@ Remind me of the key guardrails from `arc-node rental-card` before spending:
 - Intrinsic network yield reference: ~2,710 - 2,760 sats/TH/day (at ~42.32 PH/s baseline).
 - Target max rental bid ceiling (<= +20% cap): <= 3,252 - 3,312 sats/TH/day after the 3.00% checkout fee and 74.57% - 90.00% delivered efficiency.
 - Protocol Coinbase Maturity Period: 25,920 blocks (~180.0 days nominal / ~194.4 days observed) active from block #979,919.
-- Always use `stratum+tcp://<host>:<port>` and a Blake2b-compatible marketplace (MiningRigRentals `Blake2B`, TideHash, or RouteHash).
+- Always use `stratum+tcp://<host>:<port>` and a Blake2b-compatible marketplace (MiningRigRentals `Blake2b` or TideHash).
 
 Step 5 — Day-2 Commands:
 Show me how to inspect logs (`arc-node logs gateway` / `arc-node logs knots`), switch pools with zero lock-in (`arc-node switch-pool solo` or `arc-node switch-pool arc`), or cleanly uninstall while preserving blockchain data (`arc-node uninstall`).

@@ -52,7 +52,7 @@ shasum -a 256 -c SHA256SUMS --ignore-missing
 - **Native Blake2b-256 Stack**: Pins verified **Bitcoin Knots `29.4.3.knots20260508`** and **`iohzrd/ratum` `v0.1.74` (`ratum-gateway`)** binaries—never incompatible SHA-256 mining images. Release integrity leads with **`BLAKE2b-256` (`BLAKE2BSUMS`)**, keeping `SHA-256` strictly secondary for upstream archive manifests and stock macOS compatibility.
 - **Loopback Isolation**: Binds JSON-RPC (`127.0.0.1:8332`) and gateway APIs (`127.0.0.1:7152`, `127.0.0.1:8000`) strictly to loopback with ephemeral `.cookie` authentication.
 - **Zero Lock-In**: Defaults to **Arc Mining Pool** (`datum.arcxbt.com:23335`, `0.5%` flat fee) while keeping alternative pools and solo mode one command away (`arc-node switch-pool`).
-- **Live Verification**: Prints a Before-You-Rent benchmark card for **MiningRigRentals (`Blake2B`), TideHash, RouteHash**, and local Blake2b ASICs, and verifies accepted shares live on [`https://pool-server.vercel.app`](https://pool-server.vercel.app).
+- **Live Verification**: Prints a Before-You-Rent benchmark card for **MiningRigRentals (`Blake2b`), TideHash**, and local Blake2b ASICs, and verifies accepted shares live on [`https://pool-server.vercel.app`](https://pool-server.vercel.app).
 
 ## Config Templates
 

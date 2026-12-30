@@ -824,7 +824,7 @@ cmd_rental_card() {
     Max Bid Ceiling  : <= 3,252 - 3,312 sats/TH/day (+20% cap; 3% fee, 75-90% eff.)
     Pool vs Solo     : At 100 TH/s, solo E[T] ~70.5h. Pooling smooths variance.
 
-  --- COPY INTO MININGRIGRENTALS (Blake2B) / TIDEHASH / ROUTEHASH / ASIC ---
+  --- COPY INTO MININGRIGRENTALS (Blake2b) / TIDEHASH / ASIC ---
     Stratum URL : stratum+tcp://${display_host}:${display_port}
     Pool Host   : ${display_host}
     Port        : ${display_port}

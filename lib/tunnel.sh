@@ -230,7 +230,7 @@ arc_probe_tcp_external() {
   fi
 
   if [ "${ARC_ALLOW_LOCAL_EXTERNAL_PROBE:-0}" != "1" ] && _arc_tun_is_private_host "$host"; then
-    printf 'External probe failed: %s is a private/loopback address and cannot be reached by MiningRigRentals, TideHash, or RouteHash.\n' "$host" >&2
+    printf 'External probe failed: %s is a private/loopback address and cannot be reached by MiningRigRentals or TideHash.\n' "$host" >&2
     return 1
   fi
 
