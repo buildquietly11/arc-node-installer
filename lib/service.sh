@@ -418,12 +418,17 @@ arc_install_services() {
     local la_dir="${ARC_LAUNCHAGENTS_DIR:-${HOME}/Library/LaunchAgents}"
     _arc_svc_reject_cntrl "launchagents_dir" "$la_dir" || return 1
 
+    local knots_low_prio="true"
+    if [ "${ARC_KNOTS_FAST_SYNC:-false}" = "true" ] || [ "${ARC_KNOTS_FAST_SYNC:-0}" = "1" ]; then
+      knots_low_prio="false"
+    fi
+
     _arc_write_launchd_plist \
       "${la_dir}/com.arcxbt.knots.plist" \
       "com.arcxbt.knots" \
       "$_ARC_SVC_KNOTS_DIR" \
       "${_ARC_SVC_LOGS_DIR}/knots.log" \
-      "true" \
+      "$knots_low_prio" \
       "${_ARC_SVC_BIN_DIR}/bitcoind" \
       "-conf=${_ARC_SVC_KNOTS_DIR}/bitcoin.conf" \
       "-datadir=${_ARC_SVC_KNOTS_DIR}" || return 1
@@ -450,6 +455,21 @@ arc_install_services() {
         "${_ARC_SVC_CFG_DIR}/tunnel.conf" || return 1
     fi
 
+    if [ "${ARC_TELEMETRY_DISABLED:-false}" != "true" ] && [ "${ARC_TELEMETRY_DISABLED:-0}" != "1" ]; then
+      _arc_write_launchd_plist \
+        "${la_dir}/com.arcxbt.watch.plist" \
+        "com.arcxbt.watch" \
+        "$_ARC_SVC_ROOT_DIR" \
+        "${_ARC_SVC_LOGS_DIR}/watch.log" \
+        "true" \
+        "${_ARC_SVC_BIN_DIR}/arc-node" \
+        "--config-dir" \
+        "$_ARC_SVC_ROOT_DIR" \
+        "watch" \
+        "--interval" \
+        "15" || return 1
+    fi
+
     if [ "${ARC_SERVICE_NO_ACTIVATE:-0}" != "1" ] && command -v launchctl >/dev/null 2>&1; then
       local uid cookie_wait
       uid="$(id -u)"
@@ -467,6 +487,10 @@ arc_install_services() {
       if [ "$enable_tunnel" = "true" ]; then
         _arc_launchd_rebootstrap "$uid" "com.arcxbt.tunnel" "${la_dir}/com.arcxbt.tunnel.plist" || return 1
       fi
+
+      if [ -f "${la_dir}/com.arcxbt.watch.plist" ]; then
+        _arc_launchd_rebootstrap "$uid" "com.arcxbt.watch" "${la_dir}/com.arcxbt.watch.plist" || true
+      fi
     fi
     return 0
   fi
@@ -475,13 +499,13 @@ arc_install_services() {
   local user_dir="${ARC_SYSTEMD_USER_DIR:-${HOME}/.config/systemd/user}"
   _arc_svc_reject_cntrl "systemd_user_dir" "$user_dir" || return 1
 
-  local exec_knots exec_gw exec_tun
+  local exec_knots exec_gw exec_tun exec_watch
   exec_knots="$(_arc_systemd_escape_arg "${_ARC_SVC_BIN_DIR}/bitcoind") $(_arc_systemd_escape_arg "-conf=${_ARC_SVC_KNOTS_DIR}/bitcoin.conf") $(_arc_systemd_escape_arg "-datadir=${_ARC_SVC_KNOTS_DIR}")"
   exec_gw="$(_arc_systemd_escape_arg "${_ARC_SVC_BIN_DIR}/ratum-gateway") -c $(_arc_systemd_escape_arg "${_ARC_SVC_CFG_DIR}/datum_gateway_config.json")"
 
   _arc_write_systemd_unit \
     "${user_dir}/arc-knots.service" \
-    "ArcXBT Bitcoin Knots (Blake2b-256) Node" \
+    "ArcXBT Bitcoin Knots (Blake2b) Node" \
     "network-online.target" \
     "network-online.target" \
     "$_ARC_SVC_KNOTS_DIR" \
@@ -512,11 +536,27 @@ arc_install_services() {
       "$exec_tun" || return 1
   fi
 
+  if [ "${ARC_TELEMETRY_DISABLED:-false}" != "true" ] && [ "${ARC_TELEMETRY_DISABLED:-0}" != "1" ]; then
+    exec_watch="$(_arc_systemd_escape_arg "${_ARC_SVC_BIN_DIR}/arc-node") --config-dir $(_arc_systemd_escape_arg "$_ARC_SVC_ROOT_DIR") watch --interval 15"
+    _arc_write_systemd_unit \
+      "${user_dir}/arc-watch.service" \
+      "ArcXBT Background Telemetry Watcher" \
+      "network-online.target arc-ratum-gateway.service" \
+      "arc-ratum-gateway.service" \
+      "$_ARC_SVC_ROOT_DIR" \
+      "${_ARC_SVC_LOGS_DIR}/watch.log" \
+      "false" \
+      "$exec_watch" || return 1
+  fi
+
   if [ "${ARC_SERVICE_NO_ACTIVATE:-0}" != "1" ] && command -v systemctl >/dev/null 2>&1; then
     if systemctl --user daemon-reload >/dev/null 2>&1; then
       systemctl --user enable --now arc-knots.service arc-ratum-gateway.service || return 1
       if [ "$enable_tunnel" = "true" ]; then
         systemctl --user enable --now arc-tunnel.service || return 1
+      fi
+      if [ -f "${user_dir}/arc-watch.service" ]; then
+        systemctl --user enable --now arc-watch.service || true
       fi
     else
       printf 'Notice: systemd --user bus is unavailable in this session; unit files were written to %s.\n' "$user_dir" >&2
@@ -615,9 +655,10 @@ _arc_svc_targets() {
     knots) printf 'knots\n' ;;
     gateway) printf 'gateway\n' ;;
     tunnel) printf 'tunnel\n' ;;
-    all) printf 'knots\ngateway\ntunnel\n' ;;
+    watch) printf 'watch\n' ;;
+    all) printf 'knots\ngateway\ntunnel\nwatch\n' ;;
     *)
-      printf 'Invalid service target: %s (expected knots, gateway, tunnel, or all)\n' "$target" >&2
+      printf 'Invalid service target: %s (expected knots, gateway, tunnel, watch, or all)\n' "$target" >&2
       return 1
       ;;
   esac
@@ -628,6 +669,7 @@ _arc_svc_label_for() {
     knots) printf 'com.arcxbt.knots' ;;
     gateway) printf 'com.arcxbt.ratum-gateway' ;;
     tunnel) printf 'com.arcxbt.tunnel' ;;
+    watch) printf 'com.arcxbt.watch' ;;
     *) return 1 ;;
   esac
 }
@@ -637,6 +679,7 @@ _arc_svc_unit_for() {
     knots) printf 'arc-knots.service' ;;
     gateway) printf 'arc-ratum-gateway.service' ;;
     tunnel) printf 'arc-tunnel.service' ;;
+    watch) printf 'arc-watch.service' ;;
     *) return 1 ;;
   esac
 }
@@ -650,7 +693,7 @@ arc_service_action() {
   case "$action" in
     start|stop|restart|status|remove) ;;
     *)
-      printf 'Usage: arc_service_action <start|stop|restart|status|remove> [knots|gateway|tunnel|all] [local|vps]\n' >&2
+      printf 'Usage: arc_service_action <start|stop|restart|status|remove> [knots|gateway|tunnel|watch|all] [local|vps]\n' >&2
       return 1
       ;;
   esac
@@ -665,7 +708,7 @@ arc_service_action() {
       [ -n "$svc" ] || continue
       unit="$(_arc_svc_unit_for "$svc")"
       unit_path="${sys_dir}/${unit}"
-      if [ "$svc" = "tunnel" ] && [ ! -f "$unit_path" ] && [ "$target" = "all" ]; then
+      if { [ "$svc" = "tunnel" ] || [ "$svc" = "watch" ]; } && [ ! -f "$unit_path" ] && [ "$target" = "all" ]; then
         continue
       fi
       case "$action" in
@@ -711,7 +754,7 @@ EOF_VPS_TARGETS
       [ -n "$svc" ] || continue
       label="$(_arc_svc_label_for "$svc")"
       plist_path="${la_dir}/${label}.plist"
-      if [ "$svc" = "tunnel" ] && [ ! -f "$plist_path" ] && [ "$target" = "all" ]; then
+      if { [ "$svc" = "tunnel" ] || [ "$svc" = "watch" ]; } && [ ! -f "$plist_path" ] && [ "$target" = "all" ]; then
         continue
       fi
       case "$action" in
@@ -763,7 +806,7 @@ EOF_MAC_TARGETS
     [ -n "$svc" ] || continue
     unit="$(_arc_svc_unit_for "$svc")"
     unit_path="${user_dir}/${unit}"
-    if [ "$svc" = "tunnel" ] && [ ! -f "$unit_path" ] && [ "$target" = "all" ]; then
+    if { [ "$svc" = "tunnel" ] || [ "$svc" = "watch" ]; } && [ ! -f "$unit_path" ] && [ "$target" = "all" ]; then
       continue
     fi
     case "$action" in

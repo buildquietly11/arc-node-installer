@@ -335,14 +335,24 @@ _arc_collect_status_vars() {
   ARC_STATUS_NODE_SYNCED="false"
   ARC_STATUS_NODE_PROGRESS_PCT="0"
   ARC_STATUS_NODE_TIP_HEIGHT="0"
+  ARC_STATUS_NODE_TIP_AGE_SEC=""
   ARC_STATUS_GW_RUNNING="false"
   ARC_STATUS_GW_POOL_CONNECTED="false"
+  ARC_STATUS_GW_SERVING_TEMPLATES="false"
   ARC_STATUS_STRATUM_READY="false"
+  ARC_STATUS_MINING_HANDSHAKE_AT=""
+  ARC_STATUS_MINING_LAST_JOB_AT=""
+  ARC_STATUS_MINING_ACCEPTED_SHARES="0"
+  ARC_STATUS_MINING_REJECTED_SHARES="0"
+  ARC_STATUS_MINING_HASHRATE_THS="0"
+  ARC_STATUS_MINING_LAST_SHARE_AGE_SEC=""
   ARC_STATUS_SVC_KNOTS="stopped"
   ARC_STATUS_SVC_GATEWAY="stopped"
   ARC_STATUS_SVC_TUNNEL="disabled"
   ARC_STATUS_ERROR_CODE=""
   local curl_bin="${ARC_TEST_CURL_BIN:-curl}"
+  local now_epoch
+  now_epoch="$(date -u +%s 2>/dev/null || printf '0')"
 
   if [ -x "${ARC_CLI_BIN_DIR}/bitcoin-cli" ] && [ -r "${ARC_CLI_KNOTS_DIR}/.cookie" ]; then
     local rpc_json
@@ -353,6 +363,15 @@ _arc_collect_status_vars() {
       if command -v jq >/dev/null 2>&1; then
         ARC_STATUS_NODE_TIP_HEIGHT="$(printf '%s' "$rpc_json" | jq -r '.blocks // 0' 2>/dev/null || printf '0')"
         ARC_STATUS_NODE_PROGRESS_PCT="$(printf '%s' "$rpc_json" | jq -r 'if .verificationprogress then ((.verificationprogress * 1000 | floor) / 10) else 0 end' 2>/dev/null || printf '0')"
+        local tip_time
+        tip_time="$(printf '%s' "$rpc_json" | jq -r '.time // 0' 2>/dev/null || printf '0')"
+        if [[ "$tip_time" =~ ^[0-9]+$ ]] && [ "$tip_time" -gt 0 ] && [ "$now_epoch" -gt 0 ]; then
+          if [ "$now_epoch" -ge "$tip_time" ]; then
+            ARC_STATUS_NODE_TIP_AGE_SEC="$(( now_epoch - tip_time ))"
+          else
+            ARC_STATUS_NODE_TIP_AGE_SEC="0"
+          fi
+        fi
         local ibd
         ibd="$(printf '%s' "$rpc_json" | jq -r 'if .initialblockdownload == false then "false" else "true" end' 2>/dev/null || printf 'true')"
         if [ "$ibd" = "false" ]; then
@@ -366,6 +385,9 @@ _arc_collect_status_vars() {
   if command -v "$curl_bin" >/dev/null 2>&1; then
     local gw_json
     gw_json="$("$curl_bin" -fsS --max-time 2 http://127.0.0.1:7152/stats.json 2>/dev/null || true)"
+    if [ -z "$gw_json" ]; then
+      gw_json="$("$curl_bin" -fsS --max-time 2 http://127.0.0.1:8000/stats.json 2>/dev/null || true)"
+    fi
     if [ -n "$gw_json" ]; then
       ARC_STATUS_GW_RUNNING="true"
       ARC_STATUS_SVC_GATEWAY="running"
@@ -373,6 +395,44 @@ _arc_collect_status_vars() {
         ARC_STATUS_GW_POOL_CONNECTED="true"
       elif grep -Eiq '"(pool_connected|datum_connected)"[[:space:]]*:[[:space:]]*true|"status"[[:space:]]*:[[:space:]]*"(ready|connected)"' <<< "$gw_json"; then
         ARC_STATUS_GW_POOL_CONNECTED="true"
+      fi
+
+      if command -v jq >/dev/null 2>&1; then
+        ARC_STATUS_MINING_ACCEPTED_SHARES="$(printf '%s' "$gw_json" | jq -r '(.accepted_shares_total // .accepted_shares // .shares_accepted // .valid_shares // .stratum.accepted_shares // 0) | if type == "number" then floor else 0 end' 2>/dev/null || printf '0')"
+        ARC_STATUS_MINING_REJECTED_SHARES="$(printf '%s' "$gw_json" | jq -r '(.rejected_stale_shares // .rejected_shares // .stale_shares // .shares_rejected // .stratum.rejected_shares // 0) | if type == "number" then floor else 0 end' 2>/dev/null || printf '0')"
+        ARC_STATUS_MINING_HASHRATE_THS="$(printf '%s' "$gw_json" | jq -r '
+          if (.hashrate_ths_realtime | type) == "number" then .hashrate_ths_realtime
+          elif (.hashrate_ths | type) == "number" then .hashrate_ths
+          elif (.stratum.hashrate_ths | type) == "number" then .stratum.hashrate_ths
+          elif (.hashrate_ghs | type) == "number" then (.hashrate_ghs / 1000)
+          elif (.hashrate_hs | type) == "number" then (.hashrate_hs / 1000000000000)
+          else 0 end
+        ' 2>/dev/null || printf '0')"
+        ARC_STATUS_MINING_HANDSHAKE_AT="$(printf '%s' "$gw_json" | jq -r '(.handshake_at // .connected_at // .stratum.handshake_at // "") | if type == "string" then . else "" end' 2>/dev/null || printf '')"
+        ARC_STATUS_MINING_LAST_JOB_AT="$(printf '%s' "$gw_json" | jq -r '(.last_job_at // .last_template_at // .stratum.last_job_at // "") | if type == "string" then . else "" end' 2>/dev/null || printf '')"
+
+        local share_age
+        share_age="$(printf '%s' "$gw_json" | jq -r '(.last_share_age_sec // .stratum.last_share_age_sec // null) | if type == "number" then (floor | tostring) else "" end' 2>/dev/null || printf '')"
+        if [ -z "$share_age" ]; then
+          local share_ts
+          share_ts="$(printf '%s' "$gw_json" | jq -r '(.last_share_ts // .stratum.last_share_ts // 0) | if type == "number" then floor else 0 end' 2>/dev/null || printf '0')"
+          if [[ "$share_ts" =~ ^[0-9]+$ ]] && [ "$share_ts" -gt 0 ] && [ "$now_epoch" -gt 0 ]; then
+            if [ "$now_epoch" -ge "$share_ts" ]; then
+              share_age="$(( now_epoch - share_ts ))"
+            else
+              share_age="0"
+            fi
+          fi
+        fi
+        ARC_STATUS_MINING_LAST_SHARE_AGE_SEC="$share_age"
+
+        local gw_has_tpl
+        gw_has_tpl="$(printf '%s' "$gw_json" | jq -r 'if (.serving_templates == true) or ((.last_job_at // .last_template_at // .job_id // .template_height) != null) then "true" else "false" end' 2>/dev/null || printf 'false')"
+        if [ "$gw_has_tpl" = "true" ] || [ "$ARC_STATUS_NODE_SYNCED" = "true" ]; then
+          ARC_STATUS_GW_SERVING_TEMPLATES="true"
+        fi
+      elif [ "$ARC_STATUS_NODE_SYNCED" = "true" ]; then
+        ARC_STATUS_GW_SERVING_TEMPLATES="true"
       fi
     fi
   fi
@@ -434,9 +494,17 @@ cmd_status() {
     ARC_STATUS_NODE_SYNCED="$ARC_STATUS_NODE_SYNCED" \
     ARC_STATUS_NODE_PROGRESS_PCT="$ARC_STATUS_NODE_PROGRESS_PCT" \
     ARC_STATUS_NODE_TIP_HEIGHT="$ARC_STATUS_NODE_TIP_HEIGHT" \
+    ARC_STATUS_NODE_TIP_AGE_SEC="$ARC_STATUS_NODE_TIP_AGE_SEC" \
     ARC_STATUS_GW_RUNNING="$ARC_STATUS_GW_RUNNING" \
     ARC_STATUS_GW_POOL_CONNECTED="$ARC_STATUS_GW_POOL_CONNECTED" \
+    ARC_STATUS_GW_SERVING_TEMPLATES="$ARC_STATUS_GW_SERVING_TEMPLATES" \
     ARC_STATUS_STRATUM_READY="$ARC_STATUS_STRATUM_READY" \
+    ARC_STATUS_MINING_HANDSHAKE_AT="$ARC_STATUS_MINING_HANDSHAKE_AT" \
+    ARC_STATUS_MINING_LAST_JOB_AT="$ARC_STATUS_MINING_LAST_JOB_AT" \
+    ARC_STATUS_MINING_ACCEPTED_SHARES="$ARC_STATUS_MINING_ACCEPTED_SHARES" \
+    ARC_STATUS_MINING_REJECTED_SHARES="$ARC_STATUS_MINING_REJECTED_SHARES" \
+    ARC_STATUS_MINING_HASHRATE_THS="$ARC_STATUS_MINING_HASHRATE_THS" \
+    ARC_STATUS_MINING_LAST_SHARE_AGE_SEC="$ARC_STATUS_MINING_LAST_SHARE_AGE_SEC" \
     ARC_STATUS_SVC_KNOTS="$ARC_STATUS_SVC_KNOTS" \
     ARC_STATUS_SVC_GATEWAY="$ARC_STATUS_SVC_GATEWAY" \
     ARC_STATUS_SVC_TUNNEL="$ARC_STATUS_SVC_TUNNEL" \
@@ -457,7 +525,7 @@ cmd_status() {
       knots_rpc="online (127.0.0.1:8332)"
       if command -v jq >/dev/null 2>&1; then
         knots_height="$(printf '%s' "$rpc_json" | jq -r '.blocks // "n/a"' 2>/dev/null || printf 'n/a')"
-        knots_sync="$(printf '%s' "$rpc_json" | jq -r 'if .verificationprogress then ((.verificationprogress * 10000 | floor) / 100 | tostring) + "%" else "n/a" end' 2>/dev/null || printf 'n/a')"
+        knots_sync="$(printf '%s' "$rpc_json" | jq -r 'if .initialblockdownload == false then "100%" elif .verificationprogress then ((.verificationprogress * 10000 | floor) / 100 | tostring) + "%" else "n/a" end' 2>/dev/null || printf 'n/a')"
       fi
     fi
   fi
@@ -468,7 +536,7 @@ cmd_status() {
     fi
   fi
 
-  printf '\n%s%s=== Arc Node Status (XBT Blake2b-256) ===%s\n' "$_C_BOLD" "$_C_ACCENT" "$_C_RESET"
+  printf '\n%s%s=== Arc Node Status (XBT Blake2b) ===%s\n' "$_C_BOLD" "$_C_ACCENT" "$_C_RESET"
   printf '  Mode / Profile     : %s / %s\n' "$ARC_MODE" "${ARC_PROFILE_NAME:-default}"
   printf '  Config Dir         : %s\n' "$ARC_CONFIG_DIR"
   printf '  Payout Address     : %s (%s)\n' "${ARC_ADDRESS:-unset}" "${ARC_ADDRESS_TYPE:-unknown}"
@@ -504,9 +572,17 @@ _arc_collect_and_push_status() {
   ARC_STATUS_NODE_SYNCED="$ARC_STATUS_NODE_SYNCED" \
   ARC_STATUS_NODE_PROGRESS_PCT="$ARC_STATUS_NODE_PROGRESS_PCT" \
   ARC_STATUS_NODE_TIP_HEIGHT="$ARC_STATUS_NODE_TIP_HEIGHT" \
+  ARC_STATUS_NODE_TIP_AGE_SEC="$ARC_STATUS_NODE_TIP_AGE_SEC" \
   ARC_STATUS_GW_RUNNING="$ARC_STATUS_GW_RUNNING" \
   ARC_STATUS_GW_POOL_CONNECTED="$ARC_STATUS_GW_POOL_CONNECTED" \
+  ARC_STATUS_GW_SERVING_TEMPLATES="$ARC_STATUS_GW_SERVING_TEMPLATES" \
   ARC_STATUS_STRATUM_READY="$ARC_STATUS_STRATUM_READY" \
+  ARC_STATUS_MINING_HANDSHAKE_AT="$ARC_STATUS_MINING_HANDSHAKE_AT" \
+  ARC_STATUS_MINING_LAST_JOB_AT="$ARC_STATUS_MINING_LAST_JOB_AT" \
+  ARC_STATUS_MINING_ACCEPTED_SHARES="$ARC_STATUS_MINING_ACCEPTED_SHARES" \
+  ARC_STATUS_MINING_REJECTED_SHARES="$ARC_STATUS_MINING_REJECTED_SHARES" \
+  ARC_STATUS_MINING_HASHRATE_THS="$ARC_STATUS_MINING_HASHRATE_THS" \
+  ARC_STATUS_MINING_LAST_SHARE_AGE_SEC="$ARC_STATUS_MINING_LAST_SHARE_AGE_SEC" \
   ARC_STATUS_SVC_KNOTS="$ARC_STATUS_SVC_KNOTS" \
   ARC_STATUS_SVC_GATEWAY="$ARC_STATUS_SVC_GATEWAY" \
   ARC_STATUS_SVC_TUNNEL="$ARC_STATUS_SVC_TUNNEL" \

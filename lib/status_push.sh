@@ -175,9 +175,10 @@ arc_build_status_payload() {
   local telemetry_disabled="${ARC_TELEMETRY_DISABLED:-false}"
   local telemetry_enabled="true"
   local pair_code_json="null"
-  local node_running node_synced node_progress node_height node_mode knots_ver
-  local gw_running gw_connected pool_mode pool_host pool_port ratum_ver
+  local node_running node_synced node_progress node_height node_tip_age_json node_mode knots_ver
+  local gw_running gw_connected gw_serving_templates pool_mode pool_host pool_port ratum_ver
   local stratum_ready reachability pub_host pub_port hash_tier pw_hint
+  local mining_handshake_json mining_last_job_json mining_accepted mining_rejected mining_hashrate mining_last_share_age_json
   local svc_knots svc_gateway svc_tunnel
   local error_code updated_at
 
@@ -210,6 +211,10 @@ arc_build_status_payload() {
   node_synced="$(_arc_sp_bool "${ARC_STATUS_NODE_SYNCED:-false}")"
   node_progress="$(_arc_sp_float "${ARC_STATUS_NODE_PROGRESS_PCT:-0}")"
   node_height="$(_arc_sp_uint "${ARC_STATUS_NODE_TIP_HEIGHT:-0}")"
+  node_tip_age_json="null"
+  if [[ "${ARC_STATUS_NODE_TIP_AGE_SEC:-}" =~ ^[0-9]+$ ]]; then
+    node_tip_age_json="${ARC_STATUS_NODE_TIP_AGE_SEC}"
+  fi
   case "${ARC_MODE:-local}" in
     local|vps) node_mode="${ARC_MODE:-local}" ;;
     *) node_mode="local" ;;
@@ -218,6 +223,7 @@ arc_build_status_payload() {
 
   gw_running="$(_arc_sp_bool "${ARC_STATUS_GW_RUNNING:-false}")"
   gw_connected="$(_arc_sp_bool "${ARC_STATUS_GW_POOL_CONNECTED:-false}")"
+  gw_serving_templates="$(_arc_sp_bool "${ARC_STATUS_GW_SERVING_TEMPLATES:-false}")"
   case "${ARC_POOL_MODE:-pool}" in
     pool|solo) pool_mode="${ARC_POOL_MODE:-pool}" ;;
     *) pool_mode="pool" ;;
@@ -273,6 +279,24 @@ arc_build_status_payload() {
     *) hash_tier="small" ;;
   esac
   pw_hint="${ARC_MRR_PASSWORD_HINT:-x}"
+
+  # Read-only solo/local mining telemetry from ratum-gateway (strictly sanitized).
+  local re_iso='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$'
+  mining_handshake_json="null"
+  if [[ "${ARC_STATUS_MINING_HANDSHAKE_AT:-}" =~ $re_iso ]]; then
+    mining_handshake_json="$(printf '"%s"' "$(_arc_json_escape "$ARC_STATUS_MINING_HANDSHAKE_AT")")"
+  fi
+  mining_last_job_json="null"
+  if [[ "${ARC_STATUS_MINING_LAST_JOB_AT:-}" =~ $re_iso ]]; then
+    mining_last_job_json="$(printf '"%s"' "$(_arc_json_escape "$ARC_STATUS_MINING_LAST_JOB_AT")")"
+  fi
+  mining_accepted="$(_arc_sp_uint "${ARC_STATUS_MINING_ACCEPTED_SHARES:-0}")"
+  mining_rejected="$(_arc_sp_uint "${ARC_STATUS_MINING_REJECTED_SHARES:-0}")"
+  mining_hashrate="$(_arc_sp_float "${ARC_STATUS_MINING_HASHRATE_THS:-0}")"
+  mining_last_share_age_json="null"
+  if [[ "${ARC_STATUS_MINING_LAST_SHARE_AGE_SEC:-}" =~ ^[0-9]+$ ]]; then
+    mining_last_share_age_json="${ARC_STATUS_MINING_LAST_SHARE_AGE_SEC}"
+  fi
 
   if [ -n "${ARC_STATUS_SVC_KNOTS:-}" ]; then
     svc_knots="$(_arc_sp_svc_state "$ARC_STATUS_SVC_KNOTS")"
@@ -336,12 +360,14 @@ arc_build_status_payload() {
     "synced": ${node_synced},
     "progress_pct": ${node_progress},
     "tip_height": ${node_height},
+    "tip_age_sec": ${node_tip_age_json},
     "mode": "${node_mode}",
     "knots_version": "${esc_knots}"
   },
   "gateway": {
     "running": ${gw_running},
     "pool_connected": ${gw_connected},
+    "serving_templates": ${gw_serving_templates},
     "pool_mode": "${pool_mode}",
     "pool_host": "${esc_pool_host}",
     "pool_port": ${pool_port},
@@ -354,6 +380,14 @@ arc_build_status_payload() {
     "public_port": ${pub_port_json},
     "hash_tier": "${hash_tier}",
     "password_hint": "${esc_pw}"
+  },
+  "mining": {
+    "handshake_at": ${mining_handshake_json},
+    "last_job_at": ${mining_last_job_json},
+    "accepted_shares_total": ${mining_accepted},
+    "rejected_stale_shares": ${mining_rejected},
+    "hashrate_ths_realtime": ${mining_hashrate},
+    "last_share_age_sec": ${mining_last_share_age_json}
   },
   "services": {
     "knots": "${svc_knots}",

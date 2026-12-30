@@ -1359,3 +1359,54 @@ EOF_BCLI_IBD
   ' >/dev/null
 }
 
+@test "arc-node status --json & service.sh: exports solo mining telemetry and installs background watch plist" {
+  local solo_dir="${BATS_TEST_TMPDIR}/solo-tel"
+  local la_dir="${BATS_TEST_TMPDIR}/solo-la"
+  local mock_curl="${BATS_TEST_TMPDIR}/mock-gw-curl"
+
+  ARC_SKIP_DOWNLOAD=1 ARC_SKIP_LOCAL_SYMLINK=1 ARC_SERVICE_NO_ACTIVATE=1 \
+  ARC_TEST_UNAME_S="Darwin" ARC_LAUNCHAGENTS_DIR="$la_dir" ARC_KNOTS_FAST_SYNC="true" \
+    run bash "${REPO_ROOT}/install.sh" --non-interactive --no-browser \
+      --pool-mode solo \
+      --address "$VALID_P2WPKH" \
+      --worker solo-live \
+      --config-dir "$solo_dir"
+  [ "$status" -eq 0 ]
+  [ -f "${la_dir}/com.arcxbt.watch.plist" ]
+  grep -Fq "com.arcxbt.watch" "${la_dir}/com.arcxbt.watch.plist"
+  # Fast-sync omits Background/LowPriorityIO from knots plist
+  if grep -Fq "LowPriorityIO" "${la_dir}/com.arcxbt.knots.plist"; then return 1; fi
+
+  mkdir -p "${solo_dir}/knots"
+  printf '__cookie__:dummy\n' > "${solo_dir}/knots/.cookie"
+  cat > "${solo_dir}/bin/bitcoin-cli" <<'EOF_BCLI_LIVE'
+#!/usr/bin/env bash
+printf '{"blocks":988260,"headers":988260,"time":%s,"verificationprogress":1.0,"initialblockdownload":false}\n' "$(date -u +%s)"
+EOF_BCLI_LIVE
+  chmod 0755 "${solo_dir}/bin/bitcoin-cli"
+
+  cat > "$mock_curl" <<'EOF_GW_CURL'
+#!/usr/bin/env bash
+printf '{"serving_templates":true,"handshake_at":"2026-12-30T12:00:00Z","last_job_at":"2026-12-30T12:05:00Z","accepted_shares_total":47,"rejected_stale_shares":2,"hashrate_ths_realtime":102.45,"last_share_age_sec":8}\n'
+EOF_GW_CURL
+  chmod 0755 "$mock_curl"
+
+  ARC_TEST_CURL_BIN="$mock_curl" \
+    run "${REPO_ROOT}/bin/arc-node" --config-dir "$solo_dir" status --json
+  [ "$status" -eq 0 ]
+  printf '%s' "$output" | jq -e '
+    .node.synced == true and
+    .node.progress_pct == 100 and
+    (.node.tip_age_sec | type == "number" and . <= 60) and
+    .gateway.running == true and
+    .gateway.serving_templates == true and
+    .mining.handshake_at == "2026-12-30T12:00:00Z" and
+    .mining.last_job_at == "2026-12-30T12:05:00Z" and
+    .mining.accepted_shares_total == 47 and
+    .mining.rejected_stale_shares == 2 and
+    .mining.hashrate_ths_realtime == 102.45 and
+    .mining.last_share_age_sec == 8
+  ' >/dev/null
+}
+
+
