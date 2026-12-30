@@ -18,13 +18,13 @@ last_updated: 2026-12-26
 
 ### 1.1 Product Vision
 
-**`johanf11/arc-node-installer`** is an open-source, single-command terminal installer (`install.sh`) and node management CLI (`arc-node`) enabling non-technical miners to deploy a **sovereign, pruned Bitcoin Knots `29.4.3+` (Blake2b-256) node** and a local **`ratum-gateway`** (DATUM client) pointing to **Arc Mining Pool** in under 5 minutes.
+**`johanf11/arc-node-installer`** is an open-source, single-command terminal installer (`install.sh`) and node management CLI (`arc-node`) enabling non-technical miners to deploy a **sovereign, pruned Bitcoin Knots `29.4.3+` (Blake2b) node** and a local **`ratum-gateway`** (DATUM client) pointing to **Arc Mining Pool** in under 5 minutes.
 
 A user with zero prior experience running Bitcoin nodes or editing configuration files can:
 1. Run one copy-paste terminal command from [`https://pool-server.vercel.app`](https://pool-server.vercel.app) or [`https://arcxbt.ai.studio`](https://arcxbt.ai.studio).
 2. Answer at most **five plain-English prompts** (public payout address, worker name, hash source, hash size preset, and NAT bridge preference for spot hash).
 3. Pass an automated **Pre-Spend Flight Check** before purchasing any external hashrate.
-4. Receive a ready-to-paste **Spot Hash Order Card** for MiningRigRentals (`Blake2B`), TideHash, RouteHash, or a local Blake2b ASIC.
+4. Receive a ready-to-paste **Spot Hash Order Card** for MiningRigRentals (`Blake2B`), TideHash, or a local Blake2b ASIC.
 5. Watch live accepted Blake2b shares appear on the **Vercel pool dashboard** (`https://pool-server.vercel.app/?miner=<ADDR>`) and inside `arc-node watch`.
 
 ### 1.2 Resolved Architecture Decision Records (`ADR-001` – `ADR-010`)
@@ -40,7 +40,7 @@ Every decision below is unified across `johanf11/arc-node-installer`, downstream
 | **ADR-005** | **Pool Endpoint & Pubkey** | `datum.arcxbt.com:23335` (configured in `config/pools.json`, overridable via `--pool-host`, `--pool-port`, `--pool-pubkey`) + dashboard `https://pool-server.vercel.app`. Staging placeholder `REPLACE_WITH_128_HEX_ARC_RATUM_PRIME_PUBKEY` enforced until AWS `ratum-prime` keypair is provisioned. | Unifies three conflicting endpoints (`pool.arcxbt.example:23335`, `datum.arcminingpool.com:3334`, `pool.arcxbt.net:8443`) into a single canonical target with explicit startup guard against unprovisioned keys. |
 | **ADR-006** | **Pool Fee & Charity Split** | **`0.5%` flat pool fee (`50 bps`)** within `ratum-prime`'s `0–100 bps` cap, aligned with `DESIGN.md` v2.0.0 and `pool-server.vercel.app`. **`0.5%` charity/dev split** implemented in v1.0 via **Option 2: Zero-Fork Gateway-Side `~charity` modifier** (`stratum.username_modifiers` at `0.005` proportion). Option 1 (`ratum-prime` fork adding `--charity-bps`) documented for optional v1.1 enforcement. | Enables immediate launch on unmodified upstream `iohzrd/ratum` `v0.1.74` binaries while honoring Spec V2's charity-wallet proof-of-concept split. |
 | **ADR-007** | **Mainnet Address Validation** | Standard Bitcoin BLAKE2b / Knots `29.4.3+` mainnet addresses: **`bc1q...` (Bech32), `bc1p...` (Bech32m), `1...` (P2PKH), `3...` (P2SH)** with **full checksum verification**. Strict non-logging rejection of WIF private keys, `xprv`/`tprv`/`zprv`, 64-hex keys, and seed phrases. `--allow-legacy-xbt-prefix` reserved strictly for backward-compatible mock tests during `Arc_Mining_MVP` migration. | Real Knots `29.4.3.knots20260508` and `ratum-prime` reject `xbt1...` on mainnet with `BadUsername`. |
-| **ADR-008** | **Spot-Hash Marketplaces & NAT Reachability** | Standardized on **MiningRigRentals (`Blake2B`), TideHash, and RouteHash** and Sia-family Blake2b ASICs over `stratum+tcp://`. **3-tier reachability:** Tier 1 optional outbound Layer-4 TCP Stratum tunnel (`bore`/`frpc`) preserving 100% local template construction; Tier 2 LAN IP / router port-forward + external TCP probe; Tier 3 `--mode vps` public Stratum + UFW. | NiceHash has no Blake2b market; SHA-256 Bitaxe/Antminer S19/S21 cannot mine XBT; external rentals cannot reach `127.0.0.1` behind home NAT. |
+| **ADR-008** | **Spot-Hash Marketplaces & NAT Reachability** | Standardized on **MiningRigRentals (`Blake2B`), TideHash** and Sia-family Blake2b ASICs over `stratum+tcp://`. **3-tier reachability:** Tier 1 optional outbound Layer-4 TCP Stratum tunnel (`bore`/`frpc`) preserving 100% local template construction; Tier 2 LAN IP / router port-forward + external TCP probe; Tier 3 `--mode vps` public Stratum + UFW. | NiceHash has no Blake2b market; SHA-256 Bitaxe/Antminer S19/S21 cannot mine XBT; external rentals cannot reach `127.0.0.1` behind home NAT. |
 | **ADR-009** | **Paired Vercel Status GUI & Zero-Terminal Desktop App** | **Stage 1 (MVP v1.0):** Outbound-only 15s status heartbeat (`lib/status_push.sh` + `arc-node link`) pairing the user's node to `https://pool-server.vercel.app/my-node?code=ARC-XXXX` (4 traffic-light indicators + Spot Hash Order Card, opt-out via `--no-telemetry`). **Stage 2 (v2.0):** Native **Tauri** desktop wrapper (signed M4 Mac `.dmg` + Windows `.msi`) reusing the exact 4-light UI + `arc-node` core. | HTTPS web apps cannot safely call `http://127.0.0.1:7152` directly due to browser mixed-content/CORS rules. Outbound pairing works in Safari, Chrome, and mobile with zero terminal reading after install and zero sensitive data exposure. |
 | **ADR-010** | **Open-Core & Dual-GUI Distribution Architecture** | 3-layer split: **(1) Public MIT Core Engine** (`johanf11/arc-node-installer`), **(2) Public MIT Community GUI** (`johanf11/arc-node-gui` — lightweight Tauri desktop app + optional local-only `127.0.0.1:7153` UI, zero lock-in), and **(3) Proprietary ArcXBT Commercial Platform** (private — hosted `/my-node` portal, 1-click Single-Tenant Cloud Instances, Arc Hash Index, managed Stratum relay, optional branded Pro client). Both GUIs consume one shared zero-secret `arc-node status --json` (`schema_version: 1`) contract and treat unmodified upstream `ratum-gateway` (AGPL-3.0) strictly as an external binary over config files and loopback HTTP. | Maximizes community trust ("Verify, never trust") and grassroots adoption via an auditable, zero-lock-in open-source GUI while maintaining a legally clean MIT / AGPL-3.0 / Proprietary licensing firewall around ArcXBT's commercial SaaS and arbitrage layers. |
 
@@ -56,7 +56,7 @@ Before implementation begins, engineering must treat the **Verified v1.0 Standar
 | **2** | **Node Consensus Flags** | `blockmaxweight=785000`, `rpcbind=127.0.0.1`, `prune=550` | Invented `pow=blake2b`, `blockmaxweight=3985000`, insecure `rpcbind=0.0.0.0` | `server=1`, `blockmaxweight=785000`, `rpcbind=127.0.0.1` | RDTS enforces 800,000 weight cap; `blockreservedweight=66000` recommended for pooled coinbase splits; `txindex=1` incompatible with `prune > 0` | `blockmaxweight=785000`, `blockreservedweight=66000`, `rpcbind=127.0.0.1`, `prune=5500`/`10000`/`0` (no `txindex` when pruned) |
 | **3** | **Gateway Config Schema** | Invented `gateway.toml` (`[network]`, `[node_rpc]`) | Invented JSON (`chain`, `node`, `gateway`) | `gateway.toml` | `datum_gateway_config.json` via `-c` (`bitcoind`, `stratum`, `mining`, `datum`, `api`, `logger`) | Validated **`datum_gateway_config.json`** matching `iohzrd/ratum` `gateway/src/config.rs` |
 | **4** | **Address Format** | `^xbt1[...]` regex only | `bc` and `xbt` HRPs | `xbt1...` regex | Bitcoin mainnet formats (`bc1q`, `bc1p`, `1`, `3`); `ratum-prime` rejects `xbt1...` | Full checksum validation for **`bc1q` / `bc1p` / `1` / `3`** (`--allow-legacy-xbt-prefix` for mock tests only) |
-| **5** | **Hash Marketplaces & Hardware** | Lists NiceHash, AxeOS/Bitaxe | Lists generic GPU/ASIC, `datum+tcp://` URI | Lists NiceHash + MiningRigRentals | NiceHash lacks Blake2b; Bitaxe/S19/S21 are SHA-256; Blake2b ASICs speak **`stratum+tcp://`** | **MiningRigRentals (`Blake2B`), TideHash, RouteHash**, Goldshell SC series, Antminer A3, iBeLink BM-S3, `Blake2bCudaMiner` |
+| **5** | **Hash Marketplaces & Hardware** | Lists NiceHash, AxeOS/Bitaxe | Lists generic GPU/ASIC, `datum+tcp://` URI | Lists NiceHash + MiningRigRentals | NiceHash lacks Blake2b; Bitaxe/S19/S21 are SHA-256; Blake2b ASICs speak **`stratum+tcp://`** | **MiningRigRentals (`Blake2B`), TideHash**, Goldshell SC series, Antminer A3, iBeLink BM-S3, `Blake2bCudaMiner` |
 | **6** | **Spot-Hash NAT Access** | Points MRR to `127.0.0.1:23334` | Shows `datum+tcp://<YOUR-LOCAL-IP>:23334` | Mentions tunnel briefly | External rentals cannot connect to loopback or RFC1918 LAN IPs | Built-in **3-tier reachability** (outbound L4 TCP tunnel, LAN/port-forward + probe, `--mode vps`) |
 | **7** | **Pool Host & Fee** | `pool.arcxbt.example:23335`, `0.5%` UI / `1.5%` backend | `datum.arcminingpool.com:3334`, `0.5%` | `1.5%` fee + `0.5%` charity | `ratum-prime` caps `--fee-bps` at `100` (`1.00%`) | **`datum.arcxbt.com:23335`**, **`0.5%` (`50 bps`)** fee + Option 2 `0.5%` `~charity` modifier |
 | **8** | **Installer Delivery & Live Check** | Prints `./client-onboarding/connect-to-pool.sh` (requires clone); Vercel falls back to prototype mode | Downloads `arcxbt-v1.2.0-knots-datum.zip` with Docker scripts | Single script + `verify-flow.sh` + `AI-SETUP-PROMPT.md` | `ratum-prime` exposes `/stats.json` & `/block.json` on `--stats-listen` | Self-contained release asset `install.sh` + `arc-node verify`/`watch` querying Vercel `/api/stats?miner=<ADDR>` |
@@ -71,7 +71,7 @@ Before implementation begins, engineering must treat the **Verified v1.0 Standar
 flowchart TD
     subgraph UserMachine["User Machine (macOS / Linux / WSL2 — ~/.arcxbt/)"]
         CLI["install.sh & arc-node CLI"]
-        Knots["Bitcoin Knots 29.4.3.knots20260508 (Blake2b-256, Pruned 5.5-10 GB)"]
+        Knots["Bitcoin Knots 29.4.3.knots20260508 (Blake2b, Pruned 5.5-10 GB)"]
         Gateway["ratum-gateway v0.1.74 (datum_gateway_config.json)"]
         Tunnel["Optional Outbound L4 TCP Tunnel (bore / frpc)"]
         CLI -->|"Provisions & Monitors"| Knots
@@ -83,7 +83,7 @@ flowchart TD
     end
 
     subgraph HashSources["External & Local Blake2b Hash Sources"]
-        Spot["Spot Hash (MiningRigRentals Blake2B / TideHash / RouteHash)"]
+        Spot["Spot Hash (MiningRigRentals Blake2B / TideHash)"]
         ASIC["Local Blake2b ASIC (Goldshell SC / Antminer A3 / iBeLink BM-S3)"]
         GPU["Local GPU (Blake2bCudaMiner)"]
     end
@@ -163,7 +163,7 @@ sequenceDiagram
 2. **Step 1 — Public Receiving Address:** Explains XBT mainnet address formats (`bc1q...`, `bc1p...`, `1...`, `3...`) and warns never to paste regular BTC exchange deposit addresses, private keys, or seed phrases. Validates full checksum locally.
 3. **Step 2 — Worker Nickname:** Defaults to sanitized hostname (e.g., `macbook-pro`), single keypress to accept.
 4. **Step 3 — Hash Source Selection:**
-   - `[1] Purchased Spot Hash (MiningRigRentals Blake2B / TideHash / RouteHash)` *(default for novices)*
+   - `[1] Purchased Spot Hash (MiningRigRentals Blake2B / TideHash)` *(default for novices)*
    - `[2] Physical Blake2b ASIC on home network (Goldshell SC / Antminer A3 / iBeLink BM-S3)`
    - `[3] Local GPU / test miner on this computer`
    - `[4] Always-on Cloud Server / VPS (--mode vps)`
@@ -194,7 +194,7 @@ Per Spec V2 (`§1.2–1.3`), novices must see live or cached fallback economic b
 ================================================================================
   ARC MINING POOL — YOUR SOVEREIGN NODE IS READY
 ================================================================================
-  Node & Gateway     : Bitcoin Knots 29.4.3+ (Blake2b-256) · Local Templates ON
+  Node & Gateway     : Bitcoin Knots 29.4.3+ (Blake2b) · Local Templates ON
   Connected Pool     : Arc Mining Pool (datum.arcxbt.com:23335 · 0.5% flat fee)
   Payout Address     : bc1q... (non-custodial · zero private keys stored)
   Coinbase Maturity  : 25,920 blocks (~180d nominal / ~194d obs., from #979,919)
@@ -204,7 +204,7 @@ Per Spec V2 (`§1.2–1.3`), novices must see live or cached fallback economic b
     Max Bid Ceiling  : <= 3,252-3,312 sats/TH/day (+20% cap; 3% fee, 75-90% eff.)
     Pool vs Solo     : At 100 TH/s, solo E[T] ~70.5h. Pooling smooths variance.
 
-  --- COPY INTO MININGRIGRENTALS (Blake2B) / TIDEHASH / ROUTEHASH / ASIC ---
+  --- COPY INTO MININGRIGRENTALS (Blake2B) / TIDEHASH / ASIC ---
     Pool Host  : <public-tunnel-or-lan-host>
     Port       : <assigned-port-or-23334>
     Workername : bc1q....my-macbook
@@ -227,7 +227,7 @@ A web app on `https://pool-server.vercel.app` **cannot reliably call `http://127
 
 | Light | Component | Plain-English States Shown to Novice |
 | :--- | :--- | :--- |
-| **1. Sovereign Node** | Bitcoin Knots `29.4.3+` (Blake2b-256) | Amber: `Syncing XX% (quiet background mode)` → Green: `Synced · Block #...` → Red: `Stopped (copy restart command)` |
+| **1. Sovereign Node** | Bitcoin Knots `29.4.3+` (Blake2b) | Amber: `Syncing XX% (quiet background mode)` → Green: `Synced · Block #...` → Red: `Stopped (copy restart command)` |
 | **2. DATUM Gateway** | `ratum-gateway` ↔ Arc Mining Pool | Amber: `Connecting to Arc Pool...` → Green: `Connected · Block Template Sovereignty ON (0.5% fee)` → Red: `Disconnected` |
 | **3. Ready for Hash** | Copyable **Spot Hash Order Card** | Green: One-click `[ COPY ]` pills for **Pool Host**, **Port**, **Workername** (`bc1q....worker`), **Password** (`d=232830` / `x`), **QR Code**, and **Before You Rent** max bid ceiling (`<= 3,252 sats/TH/day`) |
 | **4. Live Pool Mining** | Arc Pool Backend (`/api/stats`) | Amber: `Waiting for your first share...` → Green: `Mining Active! XX.X TH/s · N valid shares (10m)` + **`25,920`-block (`~180d`) Coinbase Maturity Period** tracker |
@@ -340,7 +340,7 @@ Sent every `15s` when active (authenticated via `Authorization: Bearer <ARC_NODE
 
 All downloads are fetched over HTTPS into a temporary directory created with `mktemp -d`, verified via `sha256sum -c` (Linux) or `shasum -a 256 -c` (macOS) **before extraction**, and atomically installed into `~/.arcxbt/bin/`. *(Upstream Bitcoin Knots and `iohzrd/ratum` publish their official archive manifests in `SHA-256`; ArcXBT's own release bundles lead with **`BLAKE2b-256` (`BLAKE2BSUMS`)** as the primary integrity checksum, keeping `SHA-256` strictly secondary for stock macOS and upstream compatibility.)*
 
-#### Bitcoin Knots `29.4.3.knots20260508` (Blake2b-256)
+#### Bitcoin Knots `29.4.3.knots20260508` (Blake2b)
 Source directory: `https://bitcoinknots.org/files/29.x/29.4.3.knots20260508/` *(optional GPG verification against `SHA256SUMS.asc` when `gpg` is installed)*.
 
 | Phase | Platform / Arch | Archive Filename | Verified SHA-256 |
@@ -416,7 +416,7 @@ Source directory: `https://github.com/iohzrd/ratum/releases/download/v0.1.74/`
 
 ```ini
 # Generated by arc-node-installer (https://github.com/johanf11/arc-node-installer)
-# Node: Bitcoin Knots 29.4.3.knots20260508 (XBT Blake2b-256)
+# Node: Bitcoin Knots 29.4.3.knots20260508 (XBT Blake2b)
 # Consensus: RDTS 800,000 weight cap, 25,920-block (~180d) Coinbase Maturity Period from #979,919.
 
 server=1
@@ -579,7 +579,7 @@ Implemented in `lib/address.sh` (invoking minimal Python 3 standard-library math
 **`arc-node` Subcommands:**
 - `status [--json]` — One-screen human-readable summary (Knots sync `%` & height, `ratum-gateway` pool status, active local miners, tunnel host:port, live Vercel status). Passing `--json` outputs the canonical `schema_version: 1` zero-secret status payload (`ADR-010`, §4.5) consumed by both the Open-Source Community GUI and the Proprietary ArcXBT Platform.
 - `link [--open]` — Prints the paired Vercel 4-light GUI URL (`https://pool-server.vercel.app/my-node?code=ARC-XXXX`) and pairing code (opens browser with `--open`).
-- `rental-card` — Reprints Before-You-Rent benchmarks + MiningRigRentals/TideHash/RouteHash/ASIC paste card (+ terminal QR when available).
+- `rental-card` — Reprints Before-You-Rent benchmarks + MiningRigRentals/TideHash/ASIC paste card (+ terminal QR when available).
 - `verify [--mode live|mock] [--verbose]` — Runs 5-stage diagnostic harness (Stage 1 Knots RPC → Stage 2 DATUM handshake → Stage 3 Blake2b template & coinbase splits → Stage 4 Stratum subscribe/reachability → Stage 5 Vercel `/api/stats?miner=<ADDR>` & `height + 25920` maturity check).
 - `watch` — Polls `127.0.0.1:8000/?addr=<ADDR>` and Vercel `/api/stats?miner=<ADDR>` every 10s until first valid share confirms.
 - `switch-pool <arc|convoy|solo|custom>` — Atomic zero-lock-in switcher updating `datum_gateway_config.json`, validating JSON, and restarting `ratum-gateway`.
@@ -622,7 +622,7 @@ All CLI text, docs, and companion web UI MUST follow `DESIGN.md` v2.0.0:
 | **`johanf11/arc-node-installer`** *(Layer 1 · Public MIT Core Engine — This Spec)* | `install.sh`, `arc-node`, `lib/*.sh`, `config/pools.json`, `AI-SETUP-PROMPT.md`, CI & signed GitHub Releases, Phase 2 native CLI/server packages | Publishes single-file `install.sh`, `arc-node` (including canonical `status --json` `schema_version: 1`), **`BLAKE2BSUMS`**, **`BLAKE2BSUMS.asc`**, secondary `SHA256SUMS` (stock macOS fallback), and `checksums.json` (`blake2b_256` primary, `sha256` secondary) on every `v*` GitHub Release. |
 | **`johanf11/arc-node-gui`** *(Phase 2A · Public MIT Community GUI)* | Lightweight Tauri desktop app (`.dmg` / `.msi` / AppImage) + optional zero-telemetry local web UI (`127.0.0.1:7153`) | Wraps `arc-node status --json`, `install.sh --non-interactive`, and `arc-node switch-pool` with zero accounts, zero lock-in, and zero cloud dependency (`ADR-010`). |
 | **`johanf11/Arc_Mining_MVP`** (`https://pool-server.vercel.app`) *(Layer 3 · Proprietary ArcXBT Commercial Platform)* | AWS EC2 `ratum-prime` pool backend, `db_logger.py` `/stats.json` adapter, `api/stats.js`, **`/api/node-status` (24h TTL) & `/my-node?code=ARC-XXXX` 4-light GUI**, Vercel dashboard UI, Terraform IaC *(plus future Cloud Node SaaS & Arc Hash Index repos)* | Links "Download Shell Installer" & "Inspect GitHub Source" to `johanf11/arc-node-installer` latest release; reads `checksums.json` to display **`BLAKE2b-256`** prominently in the verification footer (with secondary `SHA-256` toggle for stock macOS); hosts `/my-node` Paired 4-Light Status GUI (`ADR-009`) consuming `/api/node-status` (`schema_version: 1`) + `/api/stats`; migrates address validation from `xbt1...` to `bc1q`/`bc1p`/`1`/`3`; wires `POOL_API_URL` for live Stage 5 verification; deprecates `client-onboarding/connect-to-pool.sh`. |
-| **`https://arcxbt.ai.studio`** *(Layer 3 · Proprietary ArcXBT Commercial Platform)* | Marketing site, P&L estimator, interactive 4-step wizard | Replaces incompatible SHA-256 Docker zip with canonical `johanf11/arc-node-installer` 1-liner + download + **`BLAKE2b-256`** primary checksum pill (with secondary `SHA-256` macOS toggle); switches Stratum URI to `stratum+tcp://`; adds Spot Hash (MiningRigRentals/TideHash/RouteHash) to Step 2; adds Step 4 link to `https://pool-server.vercel.app/my-node` & `/?miner=<ADDR>`. |
+| **`https://arcxbt.ai.studio`** *(Layer 3 · Proprietary ArcXBT Commercial Platform)* | Marketing site, P&L estimator, interactive 4-step wizard | Replaces incompatible SHA-256 Docker zip with canonical `johanf11/arc-node-installer` 1-liner + download + **`BLAKE2b-256`** primary checksum pill (with secondary `SHA-256` macOS toggle); switches Stratum URI to `stratum+tcp://`; adds Spot Hash (MiningRigRentals/TideHash) to Step 2; adds Step 4 link to `https://pool-server.vercel.app/my-node` & `/?miner=<ADDR>`. |
 
 ---
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# install.sh — Sovereign XBT (Blake2b-256) Bitcoin Knots 29.4.3+ & ratum-gateway installer
+# install.sh — Sovereign XBT (Blake2b) Bitcoin Knots 29.4.3+ & ratum-gateway installer
 # for Arc Mining Pool (https://github.com/johanf11/arc-node-installer).
 # Compatible with stock macOS /bin/bash 3.2.57+ and Linux/WSL2 Bash.
 
@@ -76,7 +76,7 @@ _log_err() {
 
 usage() {
   cat <<'EOF_USAGE'
-Arc Node Installer — Sovereign XBT (Blake2b-256) Bitcoin Knots & DATUM Gateway
+Arc Node Installer — Sovereign XBT (Blake2b) Bitcoin Knots & DATUM Gateway
 
 Usage:
   bash install.sh [options]
@@ -181,7 +181,7 @@ _print_economics_and_card() {
 ================================================================================
   ARC MINING POOL — SOVEREIGN NODE CONFIGURATION SUMMARY
 ================================================================================
-  Node & Gateway     : Bitcoin Knots ${ARC_KNOTS_VERSION} (Blake2b-256)
+  Node & Gateway     : Bitcoin Knots ${ARC_KNOTS_VERSION} (Blake2b)
                        ratum-gateway v${ARC_RATUM_VERSION} (Block Template Sovereignty ON)
   Pool Mode          : ${ARC_POOL_MODE} (${ARC_POOL_HOST:-local-solo}:${ARC_POOL_PORT} · 0.5% flat fee in pool mode)
   Payout Address     : ${ARC_ADDRESS} (${ARC_ADDRESS_TYPE}, zero private keys stored)
@@ -217,7 +217,7 @@ _print_hardware_banner() {
     batt_note="Battery detected (laptop-friendly tuning)"
   fi
 
-  printf '\n%s%s=== Arc Node Installer (XBT Blake2b-256) ===%s\n' "$_C_BOLD" "$_C_ACCENT" "$_C_RESET"
+  printf '\n%s%s=== Arc Node Installer (XBT Blake2b) ===%s\n' "$_C_BOLD" "$_C_ACCENT" "$_C_RESET"
   printf '%sSovereign pruned Bitcoin Knots %s + ratum-gateway v%s%s\n\n' "$_C_DIM" "$ARC_KNOTS_VERSION" "$ARC_RATUM_VERSION" "$_C_RESET"
   _log_info "Hardware Preflight"
   printf '  System      : %s (%s)%s\n' "$ARC_DISTRO" "$ARC_ARCH" "$wsl_note"
@@ -260,6 +260,12 @@ _validate_config_dir() {
   case "$d" in
     *[[:cntrl:]]*)
       _log_err "Invalid --config-dir: newlines and control characters are not allowed."
+      return 1
+      ;;
+  esac
+  case "/${d}/" in
+    */../*|*/./*)
+      _log_err "Invalid --config-dir: relative '.' or '..' segments are not allowed."
       return 1
       ;;
   esac

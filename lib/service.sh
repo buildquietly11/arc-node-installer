@@ -370,7 +370,7 @@ arc_install_services() {
 
     _arc_write_systemd_unit \
       "${sys_dir}/arc-knots.service" \
-      "ArcXBT Bitcoin Knots (Blake2b-256) Node" \
+      "ArcXBT Bitcoin Knots (Blake2b) Node" \
       "network-online.target" \
       "network-online.target" \
       "$_ARC_SVC_KNOTS_DIR" \

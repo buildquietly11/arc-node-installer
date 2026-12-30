@@ -51,7 +51,7 @@
       "fee_bps": 0,
       "pooled_mining_only": false,
       "protocol_v3": true,
-      "notes": "Constructs Blake2b-256 block templates directly against local 127.0.0.1:8332 with zero pool dependency."
+      "notes": "Constructs Blake2b block templates directly against local 127.0.0.1:8332 with zero pool dependency."
     }
   },
   "spot_hash_marketplaces": [
@@ -62,11 +62,6 @@
     },
     {
       "name": "TideHash",
-      "algorithm": "Blake2B",
-      "stratum_scheme": "stratum+tcp://"
-    },
-    {
-      "name": "RouteHash",
       "algorithm": "Blake2B",
       "stratum_scheme": "stratum+tcp://"
     }

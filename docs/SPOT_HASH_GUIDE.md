@@ -1,8 +1,8 @@
-# Sovereign Hashrate & Spot-Hash Guide (XBT Blake2b-256)
+# Sovereign Hashrate & Spot-Hash Guide (XBT Blake2b)
 
-This guide explains how to connect **Blake2b-256** hashrate to your local **`ratum-gateway`** and **Bitcoin Knots `29.4.3+`** node while keeping **Block Template Sovereignty** 100% on your own machine.
+This guide explains how to connect **Blake2b** hashrate to your local **`ratum-gateway`** and **Bitcoin Knots `29.4.3+`** node while keeping **Block Template Sovereignty** 100% on your own machine.
 
-> **Algorithm Requirement:** XBT (Bitcoin BLAKE2b / BTCB2) uses **Blake2b-256** (164-byte v2 block headers). Only Blake2b-compatible spot-hash marketplaces, Sia-family Blake2b ASICs, and Blake2b GPU miners can submit valid shares. Standard SHA-256 mining equipment and SHA-256-only hash marketplaces are incompatible.
+> **Algorithm Requirement:** XBT (Bitcoin Blake2b / BTCB2) uses **Blake2b** (164-byte v2 block headers). Only Blake2b-compatible spot-hash marketplaces, Sia-family Blake2b ASICs, and Blake2b GPU miners can submit valid shares. Standard SHA-256 mining equipment and SHA-256-only hash marketplaces are incompatible.
 
 ---
 
@@ -54,10 +54,6 @@ All three marketplaces below support **Blake2b** over standard `stratum+tcp://`:
 1. Select the **Blake2B** algorithm market.
 2. Enter `stratum+tcp://<host>:<port>`, your `<YOUR_XBT_ADDRESS>.<WORKER>` workername, and password `x` (or rig-suggested `d=...`).
 3. Start with a short test order (1–3 hours) to confirm delivered efficiency and zero stale-share spikes.
-
-### 3.3 RouteHash (`Blake2B`)
-1. Create a **Blake2B** pool profile using the Stratum host, port, and workername from `arc-node rental-card`.
-2. Verify the connection test succeeds before allocating budget.
 
 ---
 

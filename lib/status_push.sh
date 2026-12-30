@@ -60,7 +60,8 @@ _arc_sp_uint() {
 
 _arc_sp_float() {
   local v="${1:-0}"
-  if [[ "$v" =~ ^[0-9]+(\.[0-9]+)?$ ]]; then
+  local re_float='^[0-9]+(\.[0-9]+)?$'
+  if [[ "$v" =~ $re_float ]]; then
     printf '%s' "$v"
   else
     printf '0'
@@ -232,6 +233,9 @@ arc_build_status_payload() {
     pool_host=""
   else
     pool_host="${ARC_STATUS_GW_POOL_HOST:-${ARC_POOL_HOST:-datum.arcxbt.com}}"
+    if _arc_sp_is_private_or_local_host "$pool_host"; then
+      pool_host=""
+    fi
   fi
   pool_port="$(_arc_sp_uint "${ARC_POOL_PORT:-23335}")"
   local raw_pool_url="" pool_url_json="null"

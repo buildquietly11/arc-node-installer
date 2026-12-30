@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# bin/arc-node — Sovereign XBT (Blake2b-256) node & DATUM gateway management CLI.
+# bin/arc-node — Sovereign XBT (Blake2b) node & DATUM gateway management CLI.
 # Repository: https://github.com/johanf11/arc-node-installer
 # Compatible with stock macOS /bin/bash 3.2.57+ and Linux/WSL2 Bash.
 
@@ -294,7 +294,7 @@ _arc_file_mode() {
 
 usage() {
   cat <<'EOF_USAGE'
-arc-node — Sovereign XBT (Blake2b-256) Bitcoin Knots & DATUM Gateway CLI
+arc-node — Sovereign XBT (Blake2b) Bitcoin Knots & DATUM Gateway CLI
 
 Usage:
   arc-node [--config-dir <path>] <command> [options]
@@ -812,7 +812,7 @@ cmd_rental_card() {
 ================================================================================
   ARC MINING POOL — YOUR SOVEREIGN NODE ORDER CARD
 ================================================================================
-  Node & Gateway     : Bitcoin Knots ${ARC_KNOTS_VERSION:-29.4.3.knots20260508} (Blake2b-256)
+  Node & Gateway     : Bitcoin Knots ${ARC_KNOTS_VERSION:-29.4.3.knots20260508} (Blake2b)
                        ratum-gateway v${ARC_RATUM_VERSION:-0.1.74} (Block Template Sovereignty ON)
   Pool Mode          : ${ARC_POOL_MODE} (${ARC_POOL_HOST:-local-solo}:${ARC_POOL_PORT} · 0.5% flat fee in pool mode)
   Payout Address     : ${ARC_ADDRESS} (non-custodial · zero private keys stored)
@@ -1133,17 +1133,18 @@ cmd_switch_pool() {
       _log_err "Invalid pool host: ${new_host}"
       return 1
     fi
-    if ! [[ "$new_port" =~ ^[0-9]+$ ]] || [ "$new_port" -lt 1 ] || [ "$new_port" -gt 65535 ]; then
+    if ! [[ "$new_port" =~ ^[0-9]+$ ]] || [ "$(( 10#$new_port ))" -lt 1 ] || [ "$(( 10#$new_port ))" -gt 65535 ]; then
       _log_err "Invalid pool port: ${new_port}"
       return 1
     fi
+    new_port="$(( 10#$new_port ))"
     arc_validate_pool_pubkey "pool" "$new_pubkey" "false" || return 1
   fi
 
   if [ -n "$new_url" ]; then
-    local re_url='^https?://[^[:space:][:cntrl:]]+$'
+    local re_url='^https://[^[:space:][:cntrl:]]+$'
     if ! [[ "$new_url" =~ $re_url ]]; then
-      _log_err "Invalid pool URL: expected http(s):// without whitespace or control characters."
+      _log_err "Invalid pool URL: expected https:// without whitespace or control characters."
       return 1
     fi
   fi

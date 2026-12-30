@@ -196,7 +196,7 @@ Share this prompt with **any** external coding agent (Claude Code, Cursor, Codex
 
 ```markdown
 You are implementing Milestone M1–M4 of `https://github.com/johanf11/arc-node-installer`
-(open-source sovereign XBT Blake2b-256 Bitcoin Knots 29.4.3+ & DATUM `ratum-gateway`
+(open-source sovereign XBT Blake2b Bitcoin Knots 29.4.3+ & DATUM `ratum-gateway`
 shell installer for Arc Mining Pool, including Apple Silicon M4 macOS support).
 
 Read these three repository files FIRST before writing any code:
@@ -216,7 +216,7 @@ Non-negotiable engineering rules:
   WIF/`xprv`/64-hex/seed phrases without echoing or logging them.
 - Bind Knots JSON-RPC (`127.0.0.1:8332`) and gateway APIs (`127.0.0.1:7152`, `127.0.0.1:8000`)
   strictly to loopback. Never emit `txindex=1` when `prune > 0`.
-- Standardize spot-hash docs on MiningRigRentals (`Blake2B`), TideHash, and RouteHash (never
+- Standardize spot-hash docs on MiningRigRentals (`Blake2B`), TideHash (never
   NiceHash or SHA-256 Bitaxe/S19/S21).
 - Refuse live pooled launch if `datum.pool_pubkey` is still the `REPLACE_WITH_...` placeholder.
 - Keep `johanf11/Arc_Mining_MVP` untouched while building inside `johanf11/arc-node-installer`.
