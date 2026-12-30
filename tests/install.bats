@@ -1313,3 +1313,49 @@ EOF_M3_CURL
   run "${REPO_ROOT}/bin/arc-node" --config-dir "$empty_dir" status --json
   [ "$status" -eq 1 ]
 }
+
+@test "arc-node status --json: reports node.synced=true and progress_pct=100 when initialblockdownload is false" {
+  local sync_dir="${BATS_TEST_TMPDIR}/status-json-synced"
+
+  ARC_SKIP_DOWNLOAD=1 ARC_SKIP_LOCAL_SYMLINK=1 \
+    run bash "${REPO_ROOT}/install.sh" --non-interactive --no-launch --no-browser \
+      --pool-mode solo \
+      --address "$VALID_P2WPKH" \
+      --worker synced-rig \
+      --config-dir "$sync_dir"
+  [ "$status" -eq 0 ]
+
+  mkdir -p "${sync_dir}/knots"
+  printf '__cookie__:dummy\n' > "${sync_dir}/knots/.cookie"
+
+  cat > "${sync_dir}/bin/bitcoin-cli" <<'EOF_BCLI_SYNCED'
+#!/usr/bin/env bash
+printf '{"blocks":988258,"headers":988258,"verificationprogress":0.99998,"initialblockdownload":false}\n'
+EOF_BCLI_SYNCED
+  chmod 0755 "${sync_dir}/bin/bitcoin-cli"
+
+  run "${REPO_ROOT}/bin/arc-node" --config-dir "$sync_dir" status --json
+  [ "$status" -eq 0 ]
+  printf '%s' "$output" | jq -e '
+    .node.running == true and
+    .node.synced == true and
+    .node.progress_pct == 100 and
+    .node.tip_height == 988258
+  ' >/dev/null
+
+  cat > "${sync_dir}/bin/bitcoin-cli" <<'EOF_BCLI_IBD'
+#!/usr/bin/env bash
+printf '{"blocks":988000,"headers":988258,"verificationprogress":0.9991,"initialblockdownload":true}\n'
+EOF_BCLI_IBD
+  chmod 0755 "${sync_dir}/bin/bitcoin-cli"
+
+  run "${REPO_ROOT}/bin/arc-node" --config-dir "$sync_dir" status --json
+  [ "$status" -eq 0 ]
+  printf '%s' "$output" | jq -e '
+    .node.running == true and
+    .node.synced == false and
+    .node.progress_pct == 99.9 and
+    .node.tip_height == 988000
+  ' >/dev/null
+}
+

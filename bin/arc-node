@@ -354,9 +354,10 @@ _arc_collect_status_vars() {
         ARC_STATUS_NODE_TIP_HEIGHT="$(printf '%s' "$rpc_json" | jq -r '.blocks // 0' 2>/dev/null || printf '0')"
         ARC_STATUS_NODE_PROGRESS_PCT="$(printf '%s' "$rpc_json" | jq -r 'if .verificationprogress then ((.verificationprogress * 1000 | floor) / 10) else 0 end' 2>/dev/null || printf '0')"
         local ibd
-        ibd="$(printf '%s' "$rpc_json" | jq -r '.initialblockdownload // true' 2>/dev/null || printf 'true')"
+        ibd="$(printf '%s' "$rpc_json" | jq -r 'if .initialblockdownload == false then "false" else "true" end' 2>/dev/null || printf 'true')"
         if [ "$ibd" = "false" ]; then
           ARC_STATUS_NODE_SYNCED="true"
+          ARC_STATUS_NODE_PROGRESS_PCT="100"
         fi
       fi
     fi
