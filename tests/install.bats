@@ -1547,7 +1547,7 @@ EOF_MOCK
   ARC_SKIP_DOWNLOAD=1 ARC_SKIP_LOCAL_SYMLINK=1 \
     bash "${REPO_ROOT}/install.sh" --non-interactive --no-launch --no-browser \
       --pool-mode pool --pool-pubkey "$VALID_PUBKEY" \
-      --tunnel-mode custom --tunnel-endpoint "0.tcp.ngrok.io:27721" \
+      --tunnel custom --tunnel-endpoint "0.tcp.ngrok.io:27721" \
       --config-dir "$st_dir" --address "$VALID_P2WPKH" --worker st-clr >/dev/null
 
   grep -Fq "ARC_TUNNEL_ENDPOINT='0.tcp.ngrok.io:27721'" "${st_dir}/config/state.env"
