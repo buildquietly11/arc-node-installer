@@ -322,7 +322,6 @@ hdiutil attach -readwrite -nobrowse -mountpoint "$MNT" "$RW_DMG" >/dev/null \
 
 # Best-effort Finder layout. CI runners may not allow Finder automation.
 /usr/bin/osascript >/dev/null 2>&1 <<EOF_LAYOUT || true
-with timeout of 20 seconds
 tell application "Finder"
   tell disk "Arc Node Installer"
     open
@@ -342,7 +341,6 @@ tell application "Finder"
     delay 1
   end tell
 end tell
-end timeout
 EOF_LAYOUT
 
 sync
