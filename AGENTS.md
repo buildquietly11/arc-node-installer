@@ -65,4 +65,97 @@ bash scripts/bundle.sh && (cd dist && b2sum -l 256 -c BLAKE2BSUMS && sha256sum -
 # Post-release check: bash scripts/verify-release.sh
 ```
 
-Release workflow: [`docs/RELEASE.md`](docs/RELEASE.md) and [`.agents/skills/arc-node-installer-release/SKILL.md`](.agents/skills/arc-node-installer-release/SKILL.md).
+## Release Workflow
+
+This section is the only release procedure. `CLAUDE.md`, `.cursor/rules/release.mdc`, `docs/RELEASE.md`, and `.agents/skills/arc-node-installer-release/SKILL.md` point here. Do not copy this procedure into those files.
+
+Do not cut a release unless the owner explicitly asks. Open a PR for review instead.
+
+### Repositories and deliverable
+
+- Source: `johanf11/arc-node-installer`. Cut releases only from a clean `main`.
+- Official public repo: `buildquietly11/arc-node-installer`. The site and public downloads use this repo.
+- Deliverable: `ArcNodeInstaller.dmg`. It contains `Arc Node Installer.app`, which launches the bundled `install.sh` in Terminal, plus the orange app and volume icons from `assets/app-icon-orange-512-transparent.png`.
+- Public DMG: `https://github.com/buildquietly11/arc-node-installer/releases/latest/download/ArcNodeInstaller.dmg`
+- Public checksums: `https://github.com/buildquietly11/arc-node-installer/releases/latest/download/SHA256SUMS`
+- Public fingerprint: `https://github.com/buildquietly11/arc-node-installer/releases/latest/download/FINGERPRINT`
+- `https://www.arcxbt.com/` and `https://www.arcxbt.com/docs/node-installer` link those latest URLs. They do not hardcode a hash. `src/lib/installerDownloads.ts` in `johanf11/ArcXBT` owns the URLs.
+
+Each repo rebuilds its own DMG on `macos-latest`, so the `johanf11` and `buildquietly11` DMG hashes can differ. Verify the official `buildquietly11` asset. For `v1.0.7`, that DMG SHA-256 is `44533a8027b786e9bd227b5406c0314f7be71d9b09adb71f548842a57faf2a78` and the fingerprint is `4453 3a80 27b7 86e9`.
+
+### Version and tag
+
+- Tags are `vMAJOR.MINOR.PATCH`. The version string is the tag without `v`.
+- `scripts/next-release-tag.sh` reads the latest stable tag and increments PATCH. After `v1.0.7`, the next tag is `v1.0.8`.
+- The Release workflow sets `ARC_RELEASE_VERSION` from the tag and passes it to `scripts/bundle.sh`. The bundled installer stores that value as `ARC_BUNDLE_VERSION`.
+- Never reuse, move, or skip a tag.
+
+### Who runs what
+
+1. The releaser, with write access to `johanf11/arc-node-installer`, runs the pre-release checklist and then either `bash scripts/release-next.sh` or **Actions → Cut Release**. Leave the Cut Release tag blank to take the next patch.
+2. `scripts/release-next.sh` rebuilds local `install.sh` / `arc-node` hashes, creates an annotated tag, and pushes it to `origin`. A normal tag push starts **Release** and **Mirror**.
+3. **Cut Release** pushes the tag with `GITHUB_TOKEN`, which does not start other workflows, so it dispatches **Release** and **Mirror**.
+4. **Release** on `johanf11` verifies the tree, bundles assets, builds the DMG on macOS, records the DMG in `SHA256SUMS`, `BLAKE2BSUMS`, `FINGERPRINT`, and `checksums.json`, writes the release notes, and publishes the GitHub Release as `github-actions[bot]`.
+5. **Mirror** uses the `MIRROR_PAT` secret to push the same tag to `buildquietly11/arc-node-installer`. That tag push starts the official **Release** workflow, which rebuilds and publishes the public assets.
+6. The releaser runs the post-release checklist and `bash scripts/verify-release.sh --tag vX.Y.Z`.
+
+A `main` mirror is not a release. `releases/latest` changes only after the new tag is published on `buildquietly11`.
+
+### Hashes and fingerprint
+
+- Recompute SHA-256 for every release asset. Write `SHA256SUMS`.
+- The fingerprint is the first 16 hex digits of that SHA-256, grouped in fours: `XXXX XXXX XXXX XXXX`.
+- Write `FINGERPRINT` and `checksums.json`. Also publish `BLAKE2BSUMS`.
+- `README.md` and the website must keep pointing at the latest `SHA256SUMS` and `FINGERPRINT` URLs. Do not hardcode a digest in those docs.
+- After publish, download the official DMG and confirm its SHA-256 matches that repo's `SHA256SUMS` and that `FINGERPRINT` lists the same grouped value.
+
+### Release notes
+
+The Release workflow generates the notes. They must include:
+
+- The version, as `Arc Node Installer vX.Y.Z`
+- The macOS DMG download and the latest DMG URL
+- SHA-256 and fingerprint for `install.sh` and `ArcNodeInstaller.dmg`
+- A Gatekeeper note: the DMG is unsigned and not notarized. Current `v1.0.7` notes say that if macOS shows **"Arc Node Installer" Not Opened**, click **Done**, open **System Settings → Privacy & Security**, click **Open Anyway**, then confirm **Open**. Also document `xattr -dr com.apple.quarantine ArcNodeInstaller.dmg`. `v1.0.5` and `v1.0.6` notes used right-click **Open** or that `xattr` command.
+
+Do not hand-edit published notes unless a required section is missing.
+
+### Pre-release checklist
+
+- [ ] Owner asked for a release.
+- [ ] Checkout is clean `main` on `johanf11/arc-node-installer`, with tags fetched.
+- [ ] `bash scripts/next-release-tag.sh` prints the next sequential tag.
+- [ ] `shellcheck -S warning install.sh bin/arc-node lib/*.sh scripts/*.sh tests/*.sh`
+- [ ] `bash tests/verify_config.sh`
+- [ ] `bats tests/install.bats tests/release.bats`
+- [ ] `bash scripts/release-next.sh --dry-run` shows the intended tag and does not push.
+- [ ] `config/pools.json` still has the intended pool host `datum.arcxbt.com` and port `23335`.
+
+### Release commands
+
+```bash
+bash scripts/next-release-tag.sh
+bash scripts/release-next.sh --dry-run
+bash scripts/release-next.sh
+bash scripts/verify-release.sh --tag vX.Y.Z
+```
+
+### Post-release checklist
+
+- [ ] Tag `vX.Y.Z` exists on `johanf11/arc-node-installer` and `buildquietly11/arc-node-installer`.
+- [ ] Both releases contain `ArcNodeInstaller.dmg`, `install.sh`, `arc-node`, `SHA256SUMS`, `BLAKE2BSUMS`, `FINGERPRINT`, and `checksums.json`.
+- [ ] Official latest DMG downloads from `https://github.com/buildquietly11/arc-node-installer/releases/latest/download/ArcNodeInstaller.dmg`.
+- [ ] Downloaded official DMG SHA-256 matches official `SHA256SUMS`.
+- [ ] Official `FINGERPRINT` lists that DMG as `XXXX XXXX XXXX XXXX`.
+- [ ] Release notes include the version, SHA-256, fingerprint, and Gatekeeper note.
+- [ ] Mounted DMG contains `Arc Node Installer.app` with `Contents/Resources/install.sh` and the orange `AppIcon.icns`.
+- [ ] `https://www.arcxbt.com/` **Download Installer** still points at the official latest DMG URL.
+- [ ] `https://www.arcxbt.com/docs/node-installer` still links official latest DMG, `SHA256SUMS`, and `FINGERPRINT`.
+- [ ] `bash scripts/verify-release.sh --tag vX.Y.Z` passes.
+
+### Do not
+
+- Release from a dirty tree or a branch other than `main`.
+- Publish a release that lacks the DMG or fingerprint files.
+- Point the website at `johanf11` download URLs.
+- Treat matching `johanf11` and `buildquietly11` DMG hashes as required. Compare each DMG with that repo's own `SHA256SUMS`.

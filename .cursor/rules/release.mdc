@@ -1,0 +1,8 @@
+---
+description: Arc Node Installer release workflow. Use when cutting, verifying, or documenting an installer release.
+alwaysApply: true
+---
+
+# Installer release
+
+Follow the **Release Workflow** section in [`AGENTS.md`](../../AGENTS.md). That section is the only release procedure. Do not duplicate it here.
