@@ -1656,7 +1656,8 @@ EOF_MOCK
 
 @test "build-dmg.sh: ships a Mac app that starts the install script in Terminal" {
   grep -F 'Arc Node Installer.app' "${REPO_ROOT}/scripts/build-dmg.sh" >/dev/null
-  grep -F 'open -a Terminal' "${REPO_ROOT}/scripts/build-dmg.sh" >/dev/null
+  grep -F 'Contents/Resources/install.sh' "${REPO_ROOT}/scripts/build-dmg.sh" >/dev/null
+  grep -F 'tell application "Terminal"' "${REPO_ROOT}/scripts/build-dmg.sh" >/dev/null
   grep -F '/bin/bash ./install.sh' "${REPO_ROOT}/scripts/build-dmg.sh" >/dev/null
   grep -F 'downloads and verifies Bitcoin Knots' "${REPO_ROOT}/scripts/build-dmg.sh" >/dev/null
 }

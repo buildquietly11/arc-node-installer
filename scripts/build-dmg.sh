@@ -85,6 +85,9 @@ mkdir -p "$VOL_DIR" "$VERIFY_DIR" \
 
 cp "$INSTALL_SH" "${VOL_DIR}/install.sh" || _die "Failed to copy install.sh"
 chmod 0755 "${VOL_DIR}/install.sh"
+# Keep a copy inside the app so Gatekeeper App Translocation can still find it.
+cp "$INSTALL_SH" "${APP_DIR}/Contents/Resources/install.sh" || _die "Failed to copy install.sh into the app"
+chmod 0755 "${APP_DIR}/Contents/Resources/install.sh"
 
 # Shared Terminal launcher. The Mac app opens this file so the install wizard
 # has a TTY and can download Bitcoin Knots and ratum-gateway.
@@ -181,23 +184,46 @@ HERE="$(CDPATH='' cd -- "$(dirname "$0")" && pwd -P)" || {
   _alert "Could not locate the installer app."
   exit 1
 }
-VOL_DIR="$(CDPATH='' cd -- "${HERE}/../../.." && pwd -P)" || {
-  _alert "Could not locate the disk image."
+APP_DIR="$(CDPATH='' cd -- "${HERE}/../.." && pwd -P)" || {
+  _alert "Could not locate the installer app."
   exit 1
 }
-COMMAND="${VOL_DIR}/Install Arc Node.command"
+VOL_DIR="$(CDPATH='' cd -- "${HERE}/../../.." && pwd -P)" || VOL_DIR=""
 
-if [ ! -f "${VOL_DIR}/install.sh" ] || [ ! -f "$COMMAND" ]; then
+INSTALL_SH=""
+if [ -f "${APP_DIR}/Contents/Resources/install.sh" ]; then
+  INSTALL_SH="${APP_DIR}/Contents/Resources/install.sh"
+elif [ -n "$VOL_DIR" ] && [ -f "${VOL_DIR}/install.sh" ]; then
+  INSTALL_SH="${VOL_DIR}/install.sh"
+elif [ -f "/Volumes/Arc Node Installer/install.sh" ]; then
+  INSTALL_SH="/Volumes/Arc Node Installer/install.sh"
+fi
+
+if [ -z "$INSTALL_SH" ]; then
   _alert "install.sh is missing from this disk image."
   exit 1
 fi
 
-if command -v xattr >/dev/null 2>&1; then
-  xattr -dr com.apple.quarantine "$VOL_DIR" >/dev/null 2>&1 || true
-fi
-chmod 0755 "$COMMAND" "${VOL_DIR}/install.sh" >/dev/null 2>&1 || true
+INSTALL_DIR="$(CDPATH='' cd -- "$(dirname "$INSTALL_SH")" && pwd -P)" || {
+  _alert "Could not locate install.sh."
+  exit 1
+}
 
-if ! /usr/bin/open -a Terminal "$COMMAND"; then
+if command -v xattr >/dev/null 2>&1; then
+  xattr -dr com.apple.quarantine "$APP_DIR" >/dev/null 2>&1 || true
+  if [ -n "$VOL_DIR" ]; then
+    xattr -dr com.apple.quarantine "$VOL_DIR" >/dev/null 2>&1 || true
+  fi
+  xattr -dr com.apple.quarantine "/Volumes/Arc Node Installer" >/dev/null 2>&1 || true
+fi
+chmod 0755 "$INSTALL_SH" >/dev/null 2>&1 || true
+
+# Open Terminal so the install wizard has a TTY. Do not depend on files next to
+# the app: Gatekeeper may run a quarantined app from a temporary copy.
+if ! /usr/bin/osascript \
+  -e 'tell application "Terminal" to activate' \
+  -e "tell application \"Terminal\" to do script \"cd \" & quoted form of \"${INSTALL_DIR}\" & \" && /bin/bash ./install.sh\""
+then
   _alert "Could not open Terminal to start the installer."
   exit 1
 fi
@@ -245,10 +271,13 @@ fi
   printf '  2. In Terminal: shasum -a 256 install.sh\n'
   printf '  3. Confirm the digest matches Verify/SHA256SUMS from the same release.\n\n'
   printf 'Gatekeeper (unsigned download):\n'
-  printf '  - Right-click ArcNodeInstaller.dmg and choose Open, then confirm.\n'
-  printf '  - If macOS still blocks it: System Settings -> Privacy & Security -> Open Anyway.\n'
-  printf '  - Or clear quarantine: xattr -dr com.apple.quarantine ArcNodeInstaller.dmg\n'
-  printf '  - Then double-click Arc Node Installer (right-click -> Open the first time).\n\n'
+  printf '  If macOS shows "Arc Node Installer" Not Opened:\n'
+  printf '  1. Click Done.\n'
+  printf '  2. Open System Settings -> Privacy & Security.\n'
+  printf '  3. Scroll down to the message about Arc Node Installer and click Open Anyway.\n'
+  printf '  4. Confirm Open.\n'
+  printf '  Then double-click Arc Node Installer to start.\n'
+  printf '  Or clear quarantine: xattr -dr com.apple.quarantine ArcNodeInstaller.dmg\n\n'
   printf 'The installer verifies pinned SHA-256 hashes of Bitcoin Knots and\n'
   printf 'ratum-gateway before extracting or installing those binaries.\n'
 } > "${VOL_DIR}/README.txt"

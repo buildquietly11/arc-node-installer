@@ -33,13 +33,20 @@ Checksums for that DMG and every other release artifact are published in:
 https://github.com/johanf11/arc-node-installer/releases/latest/download/SHA256SUMS
 ```
 
-The DMG is currently **unsigned and not notarized**. If Gatekeeper blocks it, right-click `ArcNodeInstaller.dmg` and choose **Open**, or run:
+The DMG is currently **unsigned and not notarized**. ArcXBT is not an Apple Developer ID signer, so macOS may show **“Arc Node Installer” Not Opened**. If that happens:
+
+1. Click **Done**.
+2. Open **System Settings → Privacy & Security**.
+3. Scroll down to the message about **Arc Node Installer** and click **Open Anyway**.
+4. Confirm **Open**.
+
+Then double-click **Arc Node Installer**. Terminal opens and runs the install script, which downloads Bitcoin Knots and `ratum-gateway`.
+
+You can also clear the download quarantine:
 
 ```bash
 xattr -dr com.apple.quarantine ArcNodeInstaller.dmg
 ```
-
-Then double-click **Arc Node Installer**. Terminal opens and runs the install script, which downloads Bitcoin Knots and `ratum-gateway`. If Gatekeeper blocks the app, right-click **Arc Node Installer** and choose **Open**.
 
 ### Hash Security Fingerprint
 

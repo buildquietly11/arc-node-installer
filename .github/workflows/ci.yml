@@ -101,9 +101,11 @@ jobs:
           MNT="$(mktemp -d "${TMPDIR:-/tmp}/arcxbt-dmg-mnt.XXXXXX")"
           hdiutil attach -nobrowse -mountpoint "$MNT" dist/ArcNodeInstaller.dmg >/dev/null
           test -x "$MNT/Arc Node Installer.app/Contents/MacOS/ArcNodeInstaller"
+          test -x "$MNT/Arc Node Installer.app/Contents/Resources/install.sh"
           test -x "$MNT/Install Arc Node.command"
           test -x "$MNT/install.sh"
-          grep -F 'open -a Terminal' "$MNT/Arc Node Installer.app/Contents/MacOS/ArcNodeInstaller" >/dev/null
+          grep -F 'Contents/Resources/install.sh' "$MNT/Arc Node Installer.app/Contents/MacOS/ArcNodeInstaller" >/dev/null
+          grep -F 'tell application "Terminal"' "$MNT/Arc Node Installer.app/Contents/MacOS/ArcNodeInstaller" >/dev/null
           grep -F './install.sh' "$MNT/Install Arc Node.command" >/dev/null
           bash "$MNT/install.sh" --print-fingerprint
           bash "$MNT/install.sh" --dry-run --non-interactive \
