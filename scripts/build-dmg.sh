@@ -23,6 +23,9 @@ _die() {
   exit 1
 }
 
+SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)"
+REPO_ROOT="$(CDPATH='' cd -- "${SCRIPT_DIR}/.." && pwd -P)"
+
 INSTALL_SH=""
 OUT_DMG=""
 SUMS_DIR=""
@@ -85,6 +88,9 @@ mkdir -p "$VOL_DIR" "$VERIFY_DIR" \
 
 cp "$INSTALL_SH" "${VOL_DIR}/install.sh" || _die "Failed to copy install.sh"
 chmod 0755 "${VOL_DIR}/install.sh"
+# Keep a copy inside the app so Gatekeeper App Translocation can still find it.
+cp "$INSTALL_SH" "${APP_DIR}/Contents/Resources/install.sh" || _die "Failed to copy install.sh into the app"
+chmod 0755 "${APP_DIR}/Contents/Resources/install.sh"
 
 # Shared Terminal launcher. The Mac app opens this file so the install wizard
 # has a TTY and can download Bitcoin Knots and ratum-gateway.
@@ -143,6 +149,8 @@ cat > "${APP_DIR}/Contents/Info.plist" <<'EOF_PLIST'
   <string>en</string>
   <key>CFBundleExecutable</key>
   <string>ArcNodeInstaller</string>
+  <key>CFBundleIconFile</key>
+  <string>AppIcon</string>
   <key>CFBundleIdentifier</key>
   <string>com.arcxbt.node-installer</string>
   <key>CFBundleInfoDictionaryVersion</key>
@@ -181,28 +189,55 @@ HERE="$(CDPATH='' cd -- "$(dirname "$0")" && pwd -P)" || {
   _alert "Could not locate the installer app."
   exit 1
 }
-VOL_DIR="$(CDPATH='' cd -- "${HERE}/../../.." && pwd -P)" || {
-  _alert "Could not locate the disk image."
+APP_DIR="$(CDPATH='' cd -- "${HERE}/../.." && pwd -P)" || {
+  _alert "Could not locate the installer app."
   exit 1
 }
-COMMAND="${VOL_DIR}/Install Arc Node.command"
+VOL_DIR="$(CDPATH='' cd -- "${HERE}/../../.." && pwd -P)" || VOL_DIR=""
 
-if [ ! -f "${VOL_DIR}/install.sh" ] || [ ! -f "$COMMAND" ]; then
+INSTALL_SH=""
+if [ -f "${APP_DIR}/Contents/Resources/install.sh" ]; then
+  INSTALL_SH="${APP_DIR}/Contents/Resources/install.sh"
+elif [ -n "$VOL_DIR" ] && [ -f "${VOL_DIR}/install.sh" ]; then
+  INSTALL_SH="${VOL_DIR}/install.sh"
+elif [ -f "/Volumes/Arc Node Installer/install.sh" ]; then
+  INSTALL_SH="/Volumes/Arc Node Installer/install.sh"
+fi
+
+if [ -z "$INSTALL_SH" ]; then
   _alert "install.sh is missing from this disk image."
   exit 1
 fi
 
-if command -v xattr >/dev/null 2>&1; then
-  xattr -dr com.apple.quarantine "$VOL_DIR" >/dev/null 2>&1 || true
-fi
-chmod 0755 "$COMMAND" "${VOL_DIR}/install.sh" >/dev/null 2>&1 || true
+INSTALL_DIR="$(CDPATH='' cd -- "$(dirname "$INSTALL_SH")" && pwd -P)" || {
+  _alert "Could not locate install.sh."
+  exit 1
+}
 
-if ! /usr/bin/open -a Terminal "$COMMAND"; then
+if command -v xattr >/dev/null 2>&1; then
+  xattr -dr com.apple.quarantine "$APP_DIR" >/dev/null 2>&1 || true
+  if [ -n "$VOL_DIR" ]; then
+    xattr -dr com.apple.quarantine "$VOL_DIR" >/dev/null 2>&1 || true
+  fi
+  xattr -dr com.apple.quarantine "/Volumes/Arc Node Installer" >/dev/null 2>&1 || true
+fi
+chmod 0755 "$INSTALL_SH" >/dev/null 2>&1 || true
+
+# Open Terminal so the install wizard has a TTY. Do not depend on files next to
+# the app: Gatekeeper may run a quarantined app from a temporary copy.
+if ! /usr/bin/osascript \
+  -e 'tell application "Terminal" to activate' \
+  -e "tell application \"Terminal\" to do script \"cd \" & quoted form of \"${INSTALL_DIR}\" & \" && /bin/bash ./install.sh\""
+then
   _alert "Could not open Terminal to start the installer."
   exit 1
 fi
 EOF_APP
 chmod 0755 "${APP_DIR}/Contents/MacOS/ArcNodeInstaller"
+
+ICON_PNG="${REPO_ROOT}/assets/app-icon-orange-512-transparent.png"
+[ -f "$ICON_PNG" ] || _die "Missing app icon: ${ICON_PNG}"
+bash "${SCRIPT_DIR}/make-app-icon.sh" --png "$ICON_PNG" --out "${APP_DIR}/Contents/Resources/AppIcon.icns"
 
 if command -v codesign >/dev/null 2>&1; then
   codesign --force --sign - "$APP_DIR" >/dev/null 2>&1 || true
@@ -245,21 +280,75 @@ fi
   printf '  2. In Terminal: shasum -a 256 install.sh\n'
   printf '  3. Confirm the digest matches Verify/SHA256SUMS from the same release.\n\n'
   printf 'Gatekeeper (unsigned download):\n'
-  printf '  - Right-click ArcNodeInstaller.dmg and choose Open, then confirm.\n'
-  printf '  - If macOS still blocks it: System Settings -> Privacy & Security -> Open Anyway.\n'
-  printf '  - Or clear quarantine: xattr -dr com.apple.quarantine ArcNodeInstaller.dmg\n'
-  printf '  - Then double-click Arc Node Installer (right-click -> Open the first time).\n\n'
+  printf '  If macOS shows "Arc Node Installer" Not Opened:\n'
+  printf '  1. Click Done.\n'
+  printf '  2. Open System Settings -> Privacy & Security.\n'
+  printf '  3. Scroll down to the message about Arc Node Installer and click Open Anyway.\n'
+  printf '  4. Confirm Open.\n'
+  printf '  Then double-click Arc Node Installer to start.\n'
+  printf '  Or clear quarantine: xattr -dr com.apple.quarantine ArcNodeInstaller.dmg\n\n'
   printf 'The installer verifies pinned SHA-256 hashes of Bitcoin Knots and\n'
   printf 'ratum-gateway before extracting or installing those binaries.\n'
 } > "${VOL_DIR}/README.txt"
 
+# Keep the disk image window focused on the app, notes, and checksums.
+if command -v chflags >/dev/null 2>&1; then
+  chflags hidden "${VOL_DIR}/install.sh" "${VOL_DIR}/Install Arc Node.command" >/dev/null 2>&1 || true
+fi
+
+cp "${APP_DIR}/Contents/Resources/AppIcon.icns" "${VOL_DIR}/.VolumeIcon.icns" \
+  || _die "Failed to write the DMG volume icon."
+if command -v SetFile >/dev/null 2>&1; then
+  SetFile -a C "$VOL_DIR" >/dev/null 2>&1 || true
+elif command -v xattr >/dev/null 2>&1; then
+  xattr -wx com.apple.FinderInfo \
+    "0000000000000000040000000000000000000000000000000000000000000000" \
+    "$VOL_DIR" >/dev/null 2>&1 || true
+fi
+
 rm -f "$OUT_DMG"
+RW_DMG="${STAGE}/ArcNodeInstaller-rw.dmg"
 hdiutil create \
   -volname "Arc Node Installer" \
   -srcfolder "$VOL_DIR" \
   -ov \
-  -format UDZO \
-  "$OUT_DMG" >/dev/null || _die "hdiutil create failed"
+  -format UDRW \
+  "$RW_DMG" >/dev/null || _die "hdiutil create failed"
+
+MNT="${STAGE}/mnt"
+mkdir -p "$MNT" || _die "Failed to create DMG mount point."
+hdiutil attach -readwrite -nobrowse -mountpoint "$MNT" "$RW_DMG" >/dev/null \
+  || _die "Failed to mount the writable DMG."
+
+# Best-effort Finder layout. CI runners may not allow Finder automation.
+/usr/bin/osascript >/dev/null 2>&1 <<EOF_LAYOUT || true
+tell application "Finder"
+  tell disk "Arc Node Installer"
+    open
+    set current view of container window to icon view
+    set toolbar visible of container window to false
+    set statusbar visible of container window to false
+    set bounds of container window to {120, 120, 760, 520}
+    set theViewOptions to icon view options of container window
+    set arrangement of theViewOptions to not arranged
+    set icon size of theViewOptions to 96
+    set position of item "Arc Node Installer.app" of container window to {160, 180}
+    set position of item "README.txt" of container window to {340, 180}
+    set position of item "Verify" of container window to {500, 180}
+    close
+    open
+    update without registering applications
+    delay 1
+  end tell
+end tell
+EOF_LAYOUT
+
+sync
+hdiutil detach "$MNT" >/dev/null || hdiutil detach "$MNT" -force >/dev/null \
+  || _die "Failed to detach the writable DMG."
+
+hdiutil convert "$RW_DMG" -format UDZO -ov -o "$OUT_DMG" >/dev/null \
+  || _die "hdiutil convert failed"
 
 [ -f "$OUT_DMG" ] || _die "DMG was not created: ${OUT_DMG}"
 printf '[build-dmg][OK] Wrote %s\n' "$OUT_DMG"

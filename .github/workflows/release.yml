@@ -98,9 +98,14 @@ jobs:
           MNT="$(mktemp -d "${TMPDIR:-/tmp}/arcxbt-dmg-mnt.XXXXXX")"
           hdiutil attach -nobrowse -mountpoint "$MNT" dist/ArcNodeInstaller.dmg >/dev/null
           test -x "$MNT/Arc Node Installer.app/Contents/MacOS/ArcNodeInstaller"
+          test -x "$MNT/Arc Node Installer.app/Contents/Resources/install.sh"
+          test -f "$MNT/Arc Node Installer.app/Contents/Resources/AppIcon.icns"
+          test -f "$MNT/.VolumeIcon.icns"
+          grep -F 'AppIcon' "$MNT/Arc Node Installer.app/Contents/Info.plist" >/dev/null
           test -x "$MNT/Install Arc Node.command"
           test -x "$MNT/install.sh"
-          grep -F 'open -a Terminal' "$MNT/Arc Node Installer.app/Contents/MacOS/ArcNodeInstaller" >/dev/null
+          grep -F 'Contents/Resources/install.sh' "$MNT/Arc Node Installer.app/Contents/MacOS/ArcNodeInstaller" >/dev/null
+          grep -F 'tell application "Terminal"' "$MNT/Arc Node Installer.app/Contents/MacOS/ArcNodeInstaller" >/dev/null
           bash "$MNT/install.sh" --print-fingerprint
           hdiutil detach "$MNT" >/dev/null
 
@@ -210,7 +215,7 @@ jobs:
 
           Latest stable URL: \`https://github.com/johanf11/arc-node-installer/releases/latest/download/ArcNodeInstaller.dmg\`
 
-          This DMG is **unsigned and not notarized**. If Gatekeeper blocks it, right-click the DMG and choose **Open**, or run \`xattr -dr com.apple.quarantine ArcNodeInstaller.dmg\`.
+          This DMG is **unsigned and not notarized**. If macOS shows **"Arc Node Installer" Not Opened**, click **Done**, open **System Settings → Privacy & Security**, click **Open Anyway**, then confirm **Open**. You can also run \`xattr -dr com.apple.quarantine ArcNodeInstaller.dmg\`.
 
           ### Hash Security Fingerprint
           Compare these short fingerprints with the installer output, [\`FINGERPRINT\`](https://github.com/johanf11/arc-node-installer/releases/download/${TAG_NAME}/FINGERPRINT), and arcxbt.com:
