@@ -93,7 +93,7 @@ Options:
   --pool-host <host>                Default: datum.arcxbt.com
   --pool-port <port>                Default: 23335
   --pool-pubkey <128-hex>           Arc Pool ratum-prime public key (128 hex chars)
-  --enable-charity-split            Enable zero-fork 0.5% ~charity modifier
+  --enable-charity-split            Enable optional zero-fork 0.5% ~charity modifier (off by default)
   --charity-address <addr>          Override charity receiving address
   --dashboard-url <url>             Default: https://pool-server.vercel.app
   --tunnel <auto|none|custom>       Spot-hash NAT traversal mode
@@ -154,6 +154,8 @@ _read_default_pool_pubkey() {
   if [ -n "$SCRIPT_DIR" ] && [ -r "${SCRIPT_DIR}/config/pools.json" ]; then
     if command -v jq >/dev/null 2>&1; then
       val="$(jq -r '.profiles.arc_primary.pool_pubkey // empty' "${SCRIPT_DIR}/config/pools.json" 2>/dev/null || true)"
+    else
+      val="$(awk '/"arc_primary"/{in_arc=1} in_arc && /"pool_pubkey"/{split($0,a,"\""); print a[4]; exit}' "${SCRIPT_DIR}/config/pools.json" 2>/dev/null || true)"
     fi
   elif type _arc_read_embedded_pools_field >/dev/null 2>&1; then
     val="$(_arc_read_embedded_pools_field pool_pubkey 2>/dev/null || true)"
@@ -219,7 +221,7 @@ _print_economics_and_card() {
 ================================================================================
   Node & Gateway     : Bitcoin Knots ${ARC_KNOTS_VERSION} (Blake2b)
                        ratum-gateway v${ARC_RATUM_VERSION} (Block Template Sovereignty ON)
-  Pool Mode          : ${ARC_POOL_MODE} (${ARC_POOL_HOST:-local-solo}:${ARC_POOL_PORT} · 0.5% flat fee in pool mode)
+  Pool Mode          : ${ARC_POOL_MODE} (${ARC_POOL_HOST:-local-solo}:${ARC_POOL_PORT} · 1.00% flat fee in pool mode)
   Payout Address     : ${ARC_ADDRESS} (${ARC_ADDRESS_TYPE}, zero private keys stored)
   Coinbase Maturity  : 25,920 blocks (~180.0d nominal / ~194.4d obs., from #979,919)
 
