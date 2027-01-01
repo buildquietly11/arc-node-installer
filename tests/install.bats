@@ -1660,6 +1660,23 @@ EOF_MOCK
   grep -F 'tell application "Terminal"' "${REPO_ROOT}/scripts/build-dmg.sh" >/dev/null
   grep -F '/bin/bash ./install.sh' "${REPO_ROOT}/scripts/build-dmg.sh" >/dev/null
   grep -F 'downloads and verifies Bitcoin Knots' "${REPO_ROOT}/scripts/build-dmg.sh" >/dev/null
+  grep -F 'CFBundleIconFile' "${REPO_ROOT}/scripts/build-dmg.sh" >/dev/null
+  grep -F '.VolumeIcon.icns' "${REPO_ROOT}/scripts/build-dmg.sh" >/dev/null
+  test -f "${REPO_ROOT}/assets/app-icon-orange-512-transparent.png"
+}
+
+@test "make-app-icon.sh: refuses to run off macOS" {
+  run bash "${REPO_ROOT}/scripts/make-app-icon.sh" --help
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"AppIcon.icns"* ]]
+
+  if [ "$(uname -s)" != "Darwin" ]; then
+    run bash "${REPO_ROOT}/scripts/make-app-icon.sh" \
+      --png "${REPO_ROOT}/assets/app-icon-orange-512-transparent.png" \
+      --out "${TEST_TMP}/AppIcon.icns"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"requires macOS"* ]]
+  fi
 }
 
 @test "build-dmg.sh: refuses an output path that does not end in .dmg" {

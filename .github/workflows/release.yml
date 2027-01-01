@@ -99,6 +99,9 @@ jobs:
           hdiutil attach -nobrowse -mountpoint "$MNT" dist/ArcNodeInstaller.dmg >/dev/null
           test -x "$MNT/Arc Node Installer.app/Contents/MacOS/ArcNodeInstaller"
           test -x "$MNT/Arc Node Installer.app/Contents/Resources/install.sh"
+          test -f "$MNT/Arc Node Installer.app/Contents/Resources/AppIcon.icns"
+          test -f "$MNT/.VolumeIcon.icns"
+          grep -F 'AppIcon' "$MNT/Arc Node Installer.app/Contents/Info.plist" >/dev/null
           test -x "$MNT/Install Arc Node.command"
           test -x "$MNT/install.sh"
           grep -F 'Contents/Resources/install.sh' "$MNT/Arc Node Installer.app/Contents/MacOS/ArcNodeInstaller" >/dev/null

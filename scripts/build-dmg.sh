@@ -23,6 +23,9 @@ _die() {
   exit 1
 }
 
+SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)"
+REPO_ROOT="$(CDPATH='' cd -- "${SCRIPT_DIR}/.." && pwd -P)"
+
 INSTALL_SH=""
 OUT_DMG=""
 SUMS_DIR=""
@@ -146,6 +149,8 @@ cat > "${APP_DIR}/Contents/Info.plist" <<'EOF_PLIST'
   <string>en</string>
   <key>CFBundleExecutable</key>
   <string>ArcNodeInstaller</string>
+  <key>CFBundleIconFile</key>
+  <string>AppIcon</string>
   <key>CFBundleIdentifier</key>
   <string>com.arcxbt.node-installer</string>
   <key>CFBundleInfoDictionaryVersion</key>
@@ -230,6 +235,10 @@ fi
 EOF_APP
 chmod 0755 "${APP_DIR}/Contents/MacOS/ArcNodeInstaller"
 
+ICON_PNG="${REPO_ROOT}/assets/app-icon-orange-512-transparent.png"
+[ -f "$ICON_PNG" ] || _die "Missing app icon: ${ICON_PNG}"
+bash "${SCRIPT_DIR}/make-app-icon.sh" --png "$ICON_PNG" --out "${APP_DIR}/Contents/Resources/AppIcon.icns"
+
 if command -v codesign >/dev/null 2>&1; then
   codesign --force --sign - "$APP_DIR" >/dev/null 2>&1 || true
 fi
@@ -282,13 +291,66 @@ fi
   printf 'ratum-gateway before extracting or installing those binaries.\n'
 } > "${VOL_DIR}/README.txt"
 
+# Keep the disk image window focused on the app, notes, and checksums.
+if command -v chflags >/dev/null 2>&1; then
+  chflags hidden "${VOL_DIR}/install.sh" "${VOL_DIR}/Install Arc Node.command" >/dev/null 2>&1 || true
+fi
+
+cp "${APP_DIR}/Contents/Resources/AppIcon.icns" "${VOL_DIR}/.VolumeIcon.icns" \
+  || _die "Failed to write the DMG volume icon."
+if command -v SetFile >/dev/null 2>&1; then
+  SetFile -a C "$VOL_DIR" >/dev/null 2>&1 || true
+elif command -v xattr >/dev/null 2>&1; then
+  xattr -wx com.apple.FinderInfo \
+    "0000000000000000040000000000000000000000000000000000000000000000" \
+    "$VOL_DIR" >/dev/null 2>&1 || true
+fi
+
 rm -f "$OUT_DMG"
+RW_DMG="${STAGE}/ArcNodeInstaller-rw.dmg"
 hdiutil create \
   -volname "Arc Node Installer" \
   -srcfolder "$VOL_DIR" \
   -ov \
-  -format UDZO \
-  "$OUT_DMG" >/dev/null || _die "hdiutil create failed"
+  -format UDRW \
+  "$RW_DMG" >/dev/null || _die "hdiutil create failed"
+
+MNT="${STAGE}/mnt"
+mkdir -p "$MNT" || _die "Failed to create DMG mount point."
+hdiutil attach -readwrite -nobrowse -mountpoint "$MNT" "$RW_DMG" >/dev/null \
+  || _die "Failed to mount the writable DMG."
+
+# Best-effort Finder layout. CI runners may not allow Finder automation.
+/usr/bin/osascript >/dev/null 2>&1 <<EOF_LAYOUT || true
+with timeout of 20 seconds
+tell application "Finder"
+  tell disk "Arc Node Installer"
+    open
+    set current view of container window to icon view
+    set toolbar visible of container window to false
+    set statusbar visible of container window to false
+    set bounds of container window to {120, 120, 760, 520}
+    set theViewOptions to icon view options of container window
+    set arrangement of theViewOptions to not arranged
+    set icon size of theViewOptions to 96
+    set position of item "Arc Node Installer.app" of container window to {160, 180}
+    set position of item "README.txt" of container window to {340, 180}
+    set position of item "Verify" of container window to {500, 180}
+    close
+    open
+    update without registering applications
+    delay 1
+  end tell
+end tell
+end timeout
+EOF_LAYOUT
+
+sync
+hdiutil detach "$MNT" >/dev/null || hdiutil detach "$MNT" -force >/dev/null \
+  || _die "Failed to detach the writable DMG."
+
+hdiutil convert "$RW_DMG" -format UDZO -ov -o "$OUT_DMG" >/dev/null \
+  || _die "hdiutil convert failed"
 
 [ -f "$OUT_DMG" ] || _die "DMG was not created: ${OUT_DMG}"
 printf '[build-dmg][OK] Wrote %s\n' "$OUT_DMG"
