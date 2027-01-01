@@ -97,7 +97,7 @@ Options:
   --pool-pubkey <128-hex>           Arc Pool ratum-prime public key (128 hex chars)
   --enable-charity-split            Enable optional zero-fork 0.5% ~charity modifier (off by default)
   --charity-address <addr>          Override charity receiving address
-  --dashboard-url <url>             Default: https://pool-server.vercel.app
+  --dashboard-url <url>             Default: https://pool.arcxbt.com
   --tunnel <auto|none|custom>       Spot-hash NAT traversal mode
   --tunnel-endpoint <host:port>     Required when --tunnel custom
   --runtime <native|docker>         Default: native (verified static binaries)
@@ -210,6 +210,13 @@ _print_economics_and_card() {
   fi
   display_worker="${ARC_ADDRESS}.${ARC_WORKER}${worker_suffix}"
 
+  local failover_section=""
+  if [ "${ARC_POOL_MODE}" != "solo" ]; then
+    failover_section="$(arc_failover_summary "${ARC_POOL_MODE}" "$display_worker")
+
+"
+  fi
+
   local paired_section=""
   if [ "${ARC_TELEMETRY_DISABLED:-false}" != "true" ] && [ -n "${ARC_NODE_PAIR_CODE:-}" ]; then
     paired_section="  PAIRED 4-LIGHT NODE DASHBOARD (Code: ${ARC_NODE_PAIR_CODE}):
@@ -226,7 +233,7 @@ _print_economics_and_card() {
   Node & Gateway     : Bitcoin Knots ${ARC_KNOTS_VERSION} (Blake2b)
                        ratum-gateway v${ARC_RATUM_VERSION} (Block Template Sovereignty ON)
   Mode               : DATUM (your node builds your blocks) · Preset: ${ARC_TEMPLATE_PRESET_NAME:-Arc Standard}
-  Pool Mode          : ${ARC_POOL_MODE} (${ARC_POOL_HOST:-local-solo}:${ARC_POOL_PORT} · 1.00% flat fee in pool mode)
+  Pool Mode          : ${ARC_POOL_MODE} (${ARC_POOL_HOST:-local-solo}:${ARC_POOL_PORT} · $(arc_datum_fee_phrase "${ARC_POOL_MODE}"))
   Payout Address     : ${ARC_ADDRESS} (${ARC_ADDRESS_TYPE}, zero private keys stored)
   Coinbase Maturity  : 25,920 blocks (~180.0d nominal / ~194.4d obs., from #979,919)
 
@@ -244,7 +251,7 @@ _print_economics_and_card() {
     Password    : ${ARC_MRR_PASSWORD_HINT}
   ---------------------------------------------------------------------------
 
-${paired_section}  DASHBOARD LINK:
+${failover_section}${paired_section}  DASHBOARD LINK:
     ${ARC_DASHBOARD_URL%/}/?miner=${ARC_ADDRESS}
 ================================================================================
 EOF_CARD
@@ -377,7 +384,7 @@ main() {
   local pool_pubkey=""
   local enable_charity="false"
   local charity_address=""
-  local dashboard_url="https://pool-server.vercel.app"
+  local dashboard_url="https://pool.arcxbt.com"
   local tunnel_mode=""
   local tunnel_endpoint=""
   local runtime="native"
