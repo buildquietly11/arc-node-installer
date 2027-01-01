@@ -1654,5 +1654,18 @@ EOF_MOCK
   fi
 }
 
+@test "build-dmg.sh: ships a Mac app that starts the install script in Terminal" {
+  grep -F 'Arc Node Installer.app' "${REPO_ROOT}/scripts/build-dmg.sh" >/dev/null
+  grep -F 'open -a Terminal' "${REPO_ROOT}/scripts/build-dmg.sh" >/dev/null
+  grep -F '/bin/bash ./install.sh' "${REPO_ROOT}/scripts/build-dmg.sh" >/dev/null
+  grep -F 'downloads and verifies Bitcoin Knots' "${REPO_ROOT}/scripts/build-dmg.sh" >/dev/null
+}
+
+@test "build-dmg.sh: refuses an output path that does not end in .dmg" {
+  run bash "${REPO_ROOT}/scripts/build-dmg.sh" --install "${REPO_ROOT}/install.sh" --out "${TEST_TMP}/ArcNodeInstaller"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *".dmg"* ]]
+}
+
 
 
