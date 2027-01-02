@@ -780,9 +780,37 @@ main() {
 
   local pair_code=""
   local status_token=""
+  local existing_state="${gateway_cfg_dir}/state.env"
   if [ "$no_telemetry" != "true" ]; then
-    pair_code="$(arc_gen_pair_code)" || return 1
-    if [ "$dry_run" != "true" ]; then
+    if [ -r "$existing_state" ]; then
+      local line key val
+      while IFS= read -r line || [ -n "$line" ]; do
+        case "$line" in
+          ""|\#*) continue ;;
+          *=*) key="${line%%=*}"; val="${line#*=}" ;;
+          *) continue ;;
+        esac
+        case "$val" in
+          \'*\') val="${val#\'}"; val="${val%\'}" ;;
+        esac
+        case "$key" in
+          ARC_NODE_PAIR_CODE)
+            if [[ "$val" =~ ^ARC-[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{4}$ ]]; then
+              pair_code="$val"
+            fi
+            ;;
+          ARC_NODE_STATUS_TOKEN)
+            if [[ "$val" =~ ^[0-9a-fA-F]{48}$ ]]; then
+              status_token="$val"
+            fi
+            ;;
+        esac
+      done < "$existing_state"
+    fi
+    if [ -z "$pair_code" ]; then
+      pair_code="$(arc_gen_pair_code)" || return 1
+    fi
+    if [ "$dry_run" != "true" ] && [ -z "$status_token" ]; then
       status_token="$(arc_gen_status_token)" || return 1
     fi
   fi

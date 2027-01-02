@@ -1860,5 +1860,24 @@ EOF
   grep -Fq "ARC_TUNNEL_ENDPOINT='0.tcp.ngrok.io:27721'" "${cfg_dir}/config/state.env"
 }
 
+@test "install.sh: preserves existing ARC_NODE_PAIR_CODE and ARC_NODE_STATUS_TOKEN on reinstall" {
+  local cfg_dir="${TEST_TMP}/reinstall-preserve"
+  mkdir -p "${cfg_dir}/config"
+  cat > "${cfg_dir}/config/state.env" <<'EOF'
+ARC_NODE_PAIR_CODE='ARC-9G9G'
+ARC_NODE_STATUS_TOKEN='0123456789abcdef0123456789abcdef0123456789abcdef'
+EOF
+  chmod 600 "${cfg_dir}/config/state.env"
+
+  run bash "${REPO_ROOT}/install.sh" \
+    --dry-run \
+    --non-interactive \
+    --config-dir "$cfg_dir" \
+    --pool-mode solo \
+    --address "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"ARC-9G9G"* ]]
+}
+
 
 
