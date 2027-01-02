@@ -33,3 +33,69 @@ setup() {
   run bash "${REPO_ROOT}/scripts/next-release-tag.sh" --from v1.0.0-rc.1
   [ "$status" -ne 0 ]
 }
+
+@test "release-notes-changes prefers curated CHANGELOG.md section" {
+  RN_REPO="$(mktemp -d "${TMPDIR:-/tmp}/arcxbt-rn.XXXXXX")"
+  git -C "$RN_REPO" init -q
+  git -C "$RN_REPO" config user.email "ci@example.com"
+  git -C "$RN_REPO" config user.name "CI"
+  printf 'seed\n' > "${RN_REPO}/README"
+  git -C "$RN_REPO" add README
+  git -C "$RN_REPO" commit -q -m "seed"
+  git -C "$RN_REPO" tag v1.0.9
+  printf 'next\n' > "${RN_REPO}/README"
+  git -C "$RN_REPO" add README
+  git -C "$RN_REPO" commit -q -m "feat: internal commit message"
+  git -C "$RN_REPO" tag v1.0.10
+  cat > "${RN_REPO}/CHANGELOG.md" <<'EOF_CL'
+## [Unreleased]
+- Unreleased item
+
+## [v1.0.10] - 2027-01-02
+#### Bug Fixes
+- Fixed auto-detection for ngrok tunnels.
+
+## [v1.0.9] - 2027-01-02
+- Older release item
+EOF_CL
+  run bash -c "cd \"$RN_REPO\" && bash \"${REPO_ROOT}/scripts/release-notes-changes.sh\" --tag v1.0.10"
+  rm -rf "$RN_REPO"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"#### Bug Fixes"* ]]
+  [[ "$output" == *"Fixed auto-detection for ngrok tunnels."* ]]
+  [[ "$output" == *"https://github.com/buildquietly11/arc-node-installer/compare/v1.0.9...v1.0.10"* ]]
+  [[ "$output" != *"Unreleased item"* ]]
+  [[ "$output" != *"Older release item"* ]]
+}
+
+@test "release-notes-changes groups git commits when CHANGELOG entry is absent" {
+  RN_REPO="$(mktemp -d "${TMPDIR:-/tmp}/arcxbt-rn.XXXXXX")"
+  git -C "$RN_REPO" init -q
+  git -C "$RN_REPO" config user.email "ci@example.com"
+  git -C "$RN_REPO" config user.name "CI"
+  printf 'v1\n' > "${RN_REPO}/README"
+  git -C "$RN_REPO" add README
+  git -C "$RN_REPO" commit -q -m "seed"
+  git -C "$RN_REPO" tag v1.0.9
+  printf 'v2\n' > "${RN_REPO}/README"
+  git -C "$RN_REPO" add README
+  git -C "$RN_REPO" commit -q -m "feat(cli): add presets command"
+  printf 'v3\n' > "${RN_REPO}/README"
+  git -C "$RN_REPO" add README
+  git -C "$RN_REPO" commit -q -m "fix(tunnel): handle EOF race"
+  printf 'v4\n' > "${RN_REPO}/README"
+  git -C "$RN_REPO" add README
+  git -C "$RN_REPO" commit -q -m "sec: enforce strict checksum check"
+  git -C "$RN_REPO" tag v1.0.10
+  run bash -c "cd \"$RN_REPO\" && bash \"${REPO_ROOT}/scripts/release-notes-changes.sh\" --tag v1.0.10 --changelog missing.md"
+  rm -rf "$RN_REPO"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"#### New Features"* ]]
+  [[ "$output" == *"- Add presets command"* ]]
+  [[ "$output" == *"#### Bug Fixes"* ]]
+  [[ "$output" == *"- Handle EOF race"* ]]
+  [[ "$output" == *"#### Security"* ]]
+  [[ "$output" == *"- Enforce strict checksum check"* ]]
+  [[ "$output" == *"compare/v1.0.9...v1.0.10"* ]]
+}
+

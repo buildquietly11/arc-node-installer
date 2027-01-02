@@ -129,6 +129,7 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ inputs.tag || github.ref }}
+          fetch-depth: 0
 
       - name: Install checksum tools
         run: |
@@ -202,10 +203,16 @@ jobs:
           if [ "$SIGNED" = "true" ]; then
             SIG_NOTE="Detached GPG signature attached as \`BLAKE2BSUMS.asc\`."
           fi
+          bash scripts/release-notes-changes.sh --tag "$TAG_NAME" > whats_changed.md
           cat > release_notes.md <<EOF_NOTES
           ## Arc Node Installer \`${TAG_NAME}\` (XBT Blake2b)
 
           Sovereign, pruned **Bitcoin Knots \`29.4.3.knots20260508\`** (Blake2b) + **\`ratum-gateway v0.1.74\`** installer for **Arc Mining Pool**.
+
+          ### What's Changed
+          EOF_NOTES
+          cat whats_changed.md >> release_notes.md
+          cat >> release_notes.md <<EOF_NOTES
 
           ### Quick Install (macOS / Linux / WSL2)
           \`\`\`bash
