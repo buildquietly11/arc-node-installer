@@ -188,9 +188,9 @@ arc_probe_stratum_local() {
     timeout_sec=3
   fi
 
-  # Prefer nc -w when available (handles both connect and read timeouts cleanly on macOS BSD nc and Linux OpenBSD nc).
+  # Prefer nc -w when available; keep stdin open briefly so macOS BSD nc does not exit on EOF before receiving the reply.
   if [ "${ARC_TUNNEL_FORCE_DEVTCP:-0}" != "1" ] && command -v nc >/dev/null 2>&1; then
-    resp="$(printf '%s\n' "$payload" | nc -w "$timeout_sec" "$host" "$port" 2>/dev/null | head -n 1 || true)"
+    resp="$((printf '%s\n' "$payload"; sleep 1) | nc -w "$timeout_sec" "$host" "$port" 2>/dev/null | head -n 1 || true)"
   fi
 
   # Fallback to pure Bash /dev/tcp if nc is unavailable or returned empty.

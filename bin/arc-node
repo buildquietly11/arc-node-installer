@@ -540,7 +540,7 @@ _arc_collect_status_vars() {
       ep_host="${ARC_TUNNEL_ENDPOINT%:*}"
       ep_port="${ARC_TUNNEL_ENDPOINT##*:}"
       if [ -n "$ep_host" ] && [[ "$ep_port" =~ ^[0-9]+$ ]] && type arc_probe_tcp_external >/dev/null 2>&1; then
-        if arc_probe_tcp_external "$ep_host" "$ep_port" 2 >/dev/null 2>&1; then
+        if arc_probe_tcp_external "$ep_host" "$ep_port" "" 2 >/dev/null 2>&1; then
           ARC_STATUS_SVC_TUNNEL="running"
         fi
       fi
