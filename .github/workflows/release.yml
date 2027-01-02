@@ -20,6 +20,7 @@ env:
 jobs:
   bundle:
     name: Verify & Bundle (${{ inputs.tag || github.ref_name }})
+    if: github.repository == 'johanf11/arc-node-installer' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     outputs:
@@ -277,3 +278,56 @@ jobs:
               --title "Arc Node Installer ${TAG_NAME}" \
               --notes-file release_notes.md
           fi
+
+      - name: Mirror release and assets to buildquietly11/arc-node-installer
+        if: github.repository == 'johanf11/arc-node-installer'
+        env:
+          GH_TOKEN: ${{ secrets.MIRROR_PAT }}
+          TARGET_REPO: buildquietly11/arc-node-installer
+          TAG_NAME: ${{ env.RELEASE_TAG }}
+          SIGNED: ${{ steps.gpg_sign.outputs.signed }}
+        run: |
+          set -euo pipefail
+          if [ -z "${GH_TOKEN:-}" ]; then
+            echo "MIRROR_PAT secret not configured; skipping release mirror to ${TARGET_REPO}." >&2
+            exit 0
+          fi
+          ASSETS=(
+            dist/install.sh
+            dist/arc-node
+            dist/ArcNodeInstaller.dmg
+            dist/BLAKE2BSUMS
+            dist/SHA256SUMS
+            dist/FINGERPRINT
+            dist/checksums.json
+          )
+          if [ "$SIGNED" = "true" ]; then
+            ASSETS+=(dist/BLAKE2BSUMS.asc)
+          fi
+          # Ensure the tag exists on the target repository first (non-fatal if already pushed)
+          ASKPASS="$(mktemp)"
+          chmod 0700 "$ASKPASS"
+          trap 'rm -f "$ASKPASS"' EXIT
+          cat > "$ASKPASS" <<'EOF_ASKPASS'
+          #!/usr/bin/env sh
+          case "$1" in
+            *Username*) printf '%s\n' "x-access-token" ;;
+            *Password*) printf '%s\n' "$GH_TOKEN" ;;
+          esac
+          EOF_ASKPASS
+          GIT_ASKPASS="$ASKPASS" GIT_TERMINAL_PROMPT=0 \
+            git push "https://github.com/${TARGET_REPO}.git" "refs/tags/${TAG_NAME}:refs/tags/${TAG_NAME}" 2>/dev/null || true
+          if gh release view "$TAG_NAME" -R "$TARGET_REPO" >/dev/null 2>&1; then
+            gh release upload "$TAG_NAME" "${ASSETS[@]}" -R "$TARGET_REPO" --clobber
+            gh release edit "$TAG_NAME" -R "$TARGET_REPO" \
+              --title "Arc Node Installer ${TAG_NAME}" \
+              --notes-file release_notes.md \
+              --latest
+          else
+            gh release create "$TAG_NAME" "${ASSETS[@]}" -R "$TARGET_REPO" \
+              --verify-tag \
+              --title "Arc Node Installer ${TAG_NAME}" \
+              --notes-file release_notes.md \
+              --latest
+          fi
+
