@@ -207,18 +207,18 @@ jobs:
 
           ### Quick Install (macOS / Linux / WSL2)
           \`\`\`bash
-          curl -fsSL https://github.com/johanf11/arc-node-installer/releases/download/${TAG_NAME}/install.sh | bash
+          curl -fsSL https://github.com/buildquietly11/arc-node-installer/releases/download/${TAG_NAME}/install.sh | bash
           \`\`\`
 
           ### macOS disk image
-          Direct download: [\`ArcNodeInstaller.dmg\`](https://github.com/johanf11/arc-node-installer/releases/download/${TAG_NAME}/ArcNodeInstaller.dmg)
+          Direct download: [\`ArcNodeInstaller.dmg\`](https://github.com/buildquietly11/arc-node-installer/releases/download/${TAG_NAME}/ArcNodeInstaller.dmg)
 
-          Latest stable URL: \`https://github.com/johanf11/arc-node-installer/releases/latest/download/ArcNodeInstaller.dmg\`
+          Latest stable URL: \`https://github.com/buildquietly11/arc-node-installer/releases/latest/download/ArcNodeInstaller.dmg\`
 
           This DMG is **unsigned and not notarized**. If macOS shows **"Arc Node Installer" Not Opened**, click **Done**, open **System Settings → Privacy & Security**, click **Open Anyway**, then confirm **Open**. You can also run \`xattr -dr com.apple.quarantine ArcNodeInstaller.dmg\`.
 
           ### Hash Security Fingerprint
-          Compare these short fingerprints with the installer output, [\`FINGERPRINT\`](https://github.com/johanf11/arc-node-installer/releases/download/${TAG_NAME}/FINGERPRINT), and arcxbt.com:
+          Compare these short fingerprints with the installer output, [\`FINGERPRINT\`](https://github.com/buildquietly11/arc-node-installer/releases/download/${TAG_NAME}/FINGERPRINT), and arcxbt.com:
 
           | Asset | Fingerprint | SHA-256 |
           | :--- | :--- | :--- |
@@ -226,7 +226,7 @@ jobs:
           | \`ArcNodeInstaller.dmg\` | \`${DMG_FP}\` | \`${DMG_SHA}\` |
           | \`arc-node\` | — | \`${CLI_SHA}\` |
 
-          Checksums for every artifact are in [\`SHA256SUMS\`](https://github.com/johanf11/arc-node-installer/releases/download/${TAG_NAME}/SHA256SUMS).
+          Checksums for every artifact are in [\`SHA256SUMS\`](https://github.com/buildquietly11/arc-node-installer/releases/download/${TAG_NAME}/SHA256SUMS).
 
           ### Integrity Checksums (Primary: \`BLAKE2b-256\`)
           | Asset | \`BLAKE2b-256\` (Primary) |
@@ -237,13 +237,13 @@ jobs:
 
           - **Verify (SHA-256, stock macOS):**
             \`\`\`bash
-            curl -fsSLO https://github.com/johanf11/arc-node-installer/releases/download/${TAG_NAME}/install.sh
-            curl -fsSLO https://github.com/johanf11/arc-node-installer/releases/download/${TAG_NAME}/SHA256SUMS
+            curl -fsSLO https://github.com/buildquietly11/arc-node-installer/releases/download/${TAG_NAME}/install.sh
+            curl -fsSLO https://github.com/buildquietly11/arc-node-installer/releases/download/${TAG_NAME}/SHA256SUMS
             shasum -a 256 -c SHA256SUMS --ignore-missing
             \`\`\`
           - **Verify (primary \`BLAKE2b-256\`):**
             \`\`\`bash
-            curl -fsSLO https://github.com/johanf11/arc-node-installer/releases/download/${TAG_NAME}/BLAKE2BSUMS
+            curl -fsSLO https://github.com/buildquietly11/arc-node-installer/releases/download/${TAG_NAME}/BLAKE2BSUMS
             b2sum -l 256 -c BLAKE2BSUMS --ignore-missing
             \`\`\`
           - **GPG Signature:** ${SIG_NOTE}
