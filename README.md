@@ -100,7 +100,7 @@ arc-node preset list
 arc-node preset set knots-filtered
 arc-node switch-pool solo
 arc-node switch-pool arc
-arc-node switch-pool custom --pool-host <host> --pool-port <port> --pool-pubkey <128-hex>
+arc-node switch-pool custom --pool-host YOUR_POOL_HOST --pool-port 28915 --pool-pubkey YOUR_128_HEX_PUBKEY
 ```
 
 > **Shrike Wallet Users:** Your pruned node stores its chainstate in `~/.arcxbt/knots` (local mode) with loopback JSON-RPC on `127.0.0.1:8332`. Uninstalling (`arc-node uninstall`) preserves `~/.arcxbt/knots` by default unless `--purge-data` is explicitly confirmed.

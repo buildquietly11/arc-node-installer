@@ -1801,5 +1801,64 @@ EOF_MOCK
   [[ "$output" == *".dmg"* ]]
 }
 
+@test "status_push.sh: propagates ARC_TUNNEL_ENDPOINT in both custom and auto tunnel modes" {
+  ARC_TELEMETRY_DISABLED=false \
+  ARC_NODE_PAIR_CODE="ARC-7K2M" \
+  ARC_ADDRESS="bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4" \
+  ARC_ADDRESS_TYPE="bech32" \
+  ARC_WORKER="m4-macbook" \
+  ARC_MODE="local" \
+  ARC_POOL_MODE="solo" \
+  ARC_TUNNEL_MODE="auto" \
+  ARC_TUNNEL_ENDPOINT="0.tcp.ngrok.io:27721" \
+  ARC_STATUS_ALLOW_UNPAIRED="true" \
+    run arc_build_status_payload
+  [ "$status" -eq 0 ]
+  printf '%s' "$output" | jq -e '
+    .stratum.reachability == "tunnel" and
+    .stratum.public_host == "0.tcp.ngrok.io" and
+    .stratum.public_port == 27721
+  ' >/dev/null
+}
+
+@test "arc-node status: auto-detects active ngrok tunnel from 127.0.0.1:4040 and prints Public Stratum" {
+  local cfg_dir="${TEST_TMP}/ngrok-node"
+  local mock_bin="${TEST_TMP}/mock-bin"
+  mkdir -p "${cfg_dir}/config" "${cfg_dir}/bin" "${mock_bin}"
+
+  cat > "${cfg_dir}/config/state.env" <<EOF
+ARC_MODE='local'
+ARC_ADDRESS='bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4'
+ARC_ADDRESS_TYPE='bech32'
+ARC_WORKER='m4-macbook'
+ARC_POOL_MODE='solo'
+ARC_TUNNEL_MODE='auto'
+ARC_TUNNEL_ENDPOINT=''
+ARC_STRATUM_LISTEN_ADDR='127.0.0.1'
+ARC_STRATUM_LISTEN_PORT='23334'
+ARC_TELEMETRY_DISABLED='true'
+EOF
+  chmod 600 "${cfg_dir}/config/state.env"
+
+  cat > "${mock_bin}/mock-curl" <<'EOF'
+#!/usr/bin/env bash
+for arg in "$@"; do
+  if [[ "$arg" == *"127.0.0.1:4040/api/tunnels"* ]]; then
+    printf '{"tunnels":[{"public_url":"tcp://0.tcp.ngrok.io:27721","proto":"tcp","config":{"addr":"localhost:23334"}}]}'
+    exit 0
+  fi
+done
+exit 1
+EOF
+  chmod +x "${mock_bin}/mock-curl"
+
+  ARC_TEST_CURL_BIN="${mock_bin}/mock-curl" \
+  ARC_SERVICE_NO_ACTIVATE=1 \
+    run "${REPO_ROOT}/bin/arc-node" --config-dir "$cfg_dir" status
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Public Stratum     : stratum+tcp://0.tcp.ngrok.io:27721"* ]]
+  grep -Fq "ARC_TUNNEL_ENDPOINT='0.tcp.ngrok.io:27721'" "${cfg_dir}/config/state.env"
+}
+
 
 

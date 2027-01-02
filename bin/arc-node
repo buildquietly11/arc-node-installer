@@ -482,7 +482,49 @@ _arc_collect_status_vars() {
     fi
   fi
 
-  if [ "${ARC_TUNNEL_MODE:-none}" = "none" ]; then
+  if command -v "$curl_bin" >/dev/null 2>&1 && command -v jq >/dev/null 2>&1; then
+    local ngrok_json ngrok_url ngrok_ep ngrok_changed="false"
+    local listen_port="${ARC_STRATUM_LISTEN_PORT:-23334}"
+    ngrok_json="$("$curl_bin" -fsS --max-time 1 http://127.0.0.1:4040/api/tunnels 2>/dev/null || true)"
+    if [ -n "$ngrok_json" ]; then
+      ngrok_url="$(printf '%s' "$ngrok_json" | jq -r --arg lp "$listen_port" '
+        (
+          [.tunnels[]? | select(((.proto // "") == "tcp" or ((.public_url // "") | startswith("tcp://"))) and ((.config.addr // "" | tostring) | test("(^|:)" + $lp + "$")))]
+          | .[0].public_url
+        ) // (
+          [.tunnels[]? | select((.proto // "") == "tcp" or ((.public_url // "") | startswith("tcp://")))]
+          | .[0].public_url
+        ) // empty
+      ' 2>/dev/null || true)"
+      if [ -n "$ngrok_url" ]; then
+        ngrok_ep="${ngrok_url#tcp://}"
+        ngrok_ep="${ngrok_ep#stratum+tcp://}"
+        ngrok_ep="${ngrok_ep%/}"
+        if [ -n "$ngrok_ep" ] && [ "$ngrok_ep" != "${ARC_TUNNEL_ENDPOINT:-}" ]; then
+          export ARC_TUNNEL_ENDPOINT="$ngrok_ep"
+          if [ "${ARC_TUNNEL_MODE:-none}" = "none" ]; then
+            export ARC_TUNNEL_MODE="custom"
+          fi
+          ngrok_changed="true"
+        fi
+        ARC_STATUS_SVC_TUNNEL="running"
+      else
+        case "$(printf '%s' "${ARC_TUNNEL_ENDPOINT:-}" | tr '[:upper:]' '[:lower:]')" in
+          *.ngrok.io:*|*.ngrok.app:*)
+            export ARC_TUNNEL_ENDPOINT=""
+            ngrok_changed="true"
+            ;;
+        esac
+      fi
+      if [ "$ngrok_changed" = "true" ] && [ -w "${ARC_CLI_STATE_ENV:-}" ] && type arc_write_state_env >/dev/null 2>&1; then
+        arc_write_state_env "$ARC_CLI_STATE_ENV" >/dev/null 2>&1 || true
+      fi
+    fi
+  fi
+
+  if [ "${ARC_STATUS_SVC_TUNNEL:-}" = "running" ]; then
+    :
+  elif [ "${ARC_TUNNEL_MODE:-none}" = "none" ]; then
     ARC_STATUS_SVC_TUNNEL="disabled"
   else
     ARC_STATUS_SVC_TUNNEL="stopped"
@@ -491,6 +533,16 @@ _arc_collect_status_vars() {
       tun_st="$(arc_service_action status tunnel "$ARC_MODE" 2>/dev/null || true)"
       if grep -Eiq '(^|[[:space:]:])(running|active)' <<< "$tun_st"; then
         ARC_STATUS_SVC_TUNNEL="running"
+      fi
+    fi
+    if [ "$ARC_STATUS_SVC_TUNNEL" = "stopped" ] && [ -n "${ARC_TUNNEL_ENDPOINT:-}" ]; then
+      local ep_host ep_port
+      ep_host="${ARC_TUNNEL_ENDPOINT%:*}"
+      ep_port="${ARC_TUNNEL_ENDPOINT##*:}"
+      if [ -n "$ep_host" ] && [[ "$ep_port" =~ ^[0-9]+$ ]] && type arc_probe_tcp_external >/dev/null 2>&1; then
+        if arc_probe_tcp_external "$ep_host" "$ep_port" 2 >/dev/null 2>&1; then
+          ARC_STATUS_SVC_TUNNEL="running"
+        fi
       fi
     fi
   fi
@@ -559,22 +611,18 @@ cmd_status() {
   local knots_sync="n/a"
   local gw_api="unreachable"
 
-  if [ -x "${ARC_CLI_BIN_DIR}/bitcoin-cli" ] && [ -r "${ARC_CLI_KNOTS_DIR}/.cookie" ]; then
-    local rpc_json
-    rpc_json="$("${ARC_CLI_BIN_DIR}/bitcoin-cli" -conf="$ARC_CLI_BITCOIN_CONF" -datadir="$ARC_CLI_KNOTS_DIR" getblockchaininfo 2>/dev/null || true)"
-    if [ -n "$rpc_json" ]; then
-      knots_rpc="online (127.0.0.1:8332)"
-      if command -v jq >/dev/null 2>&1; then
-        knots_height="$(printf '%s' "$rpc_json" | jq -r '.blocks // "n/a"' 2>/dev/null || printf 'n/a')"
-        knots_sync="$(printf '%s' "$rpc_json" | jq -r 'if .initialblockdownload == false then "100%" elif .verificationprogress then ((.verificationprogress * 10000 | floor) / 100 | tostring) + "%" else "n/a" end' 2>/dev/null || printf 'n/a')"
-      fi
+  _arc_collect_status_vars
+  if [ "$ARC_STATUS_NODE_RUNNING" = "true" ]; then
+    knots_rpc="online (127.0.0.1:8332)"
+    knots_height="${ARC_STATUS_NODE_TIP_HEIGHT:-n/a}"
+    if [ "$ARC_STATUS_NODE_SYNCED" = "true" ]; then
+      knots_sync="100%"
+    elif [ -n "${ARC_STATUS_NODE_PROGRESS_PCT:-}" ]; then
+      knots_sync="${ARC_STATUS_NODE_PROGRESS_PCT}%"
     fi
   fi
-
-  if command -v curl >/dev/null 2>&1; then
-    if curl -fsS --max-time 2 http://127.0.0.1:7152/stats.json >/dev/null 2>&1; then
-      gw_api="online (127.0.0.1:7152)"
-    fi
+  if [ "$ARC_STATUS_GW_RUNNING" = "true" ]; then
+    gw_api="online (127.0.0.1:7152)"
   fi
 
   printf '\n%s%s=== Arc Node Status (XBT Blake2b) ===%s\n' "$_C_BOLD" "$_C_ACCENT" "$_C_RESET"
@@ -586,6 +634,11 @@ cmd_status() {
   printf '  Pool Target        : %s (%s:%s)\n' "$ARC_POOL_MODE" "${ARC_POOL_HOST:-local-solo}" "$ARC_POOL_PORT"
   printf '  Stratum Listen     : %s:%s\n' "$ARC_STRATUM_LISTEN_ADDR" "$ARC_STRATUM_LISTEN_PORT"
   printf '  Tunnel Mode        : %s%s\n' "$ARC_TUNNEL_MODE" "${ARC_TUNNEL_ENDPOINT:+ ($ARC_TUNNEL_ENDPOINT)}"
+  if [ -n "${ARC_TUNNEL_ENDPOINT:-}" ]; then
+    printf '  Public Stratum     : stratum+tcp://%s\n' "$ARC_TUNNEL_ENDPOINT"
+  else
+    printf '  Public Stratum     : none (local only)\n'
+  fi
   printf '  Knots RPC          : %s (height=%s, sync=%s)\n' "$knots_rpc" "$knots_height" "$knots_sync"
   printf '  Gateway API        : %s\n' "$gw_api"
   if [ "$ARC_TELEMETRY_DISABLED" != "true" ] && [ -n "$ARC_NODE_PAIR_CODE" ]; then

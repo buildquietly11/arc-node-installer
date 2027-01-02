@@ -275,7 +275,7 @@ arc_build_status_payload() {
   # never leak loopback or RFC1918/CGNAT LAN IPs.
   pub_host="${ARC_STATUS_PUBLIC_HOST:-}"
   pub_port="${ARC_STATUS_PUBLIC_PORT:-}"
-  if [ -z "$pub_host" ] && [ "${ARC_TUNNEL_MODE:-none}" = "custom" ] && [ -n "${ARC_TUNNEL_ENDPOINT:-}" ]; then
+  if [ -z "$pub_host" ] && { [ "${ARC_TUNNEL_MODE:-none}" = "custom" ] || [ "${ARC_TUNNEL_MODE:-none}" = "auto" ]; } && [ -n "${ARC_TUNNEL_ENDPOINT:-}" ]; then
     pub_host="${ARC_TUNNEL_ENDPOINT%:*}"
     pub_port="${ARC_TUNNEL_ENDPOINT##*:}"
   fi
