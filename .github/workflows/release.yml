@@ -196,6 +196,7 @@ jobs:
           CLI_SHA="$(awk '$2 == "arc-node" {print $1}' dist/SHA256SUMS)"
           DMG_SHA="$(awk '$2 == "ArcNodeInstaller.dmg" {print $1}' dist/SHA256SUMS)"
           INST_FP="$(jq -r '.assets["install.sh"].fingerprint' dist/checksums.json)"
+          CLI_FP="$(jq -r '.assets["arc-node"].fingerprint' dist/checksums.json)"
           DMG_FP="$(jq -r '.assets["ArcNodeInstaller.dmg"].fingerprint' dist/checksums.json)"
           SIG_NOTE="Unsigned (configure \`GPG_PRIVATE_KEY\` repository secret to emit \`BLAKE2BSUMS.asc\`)."
           if [ "$SIGNED" = "true" ]; then
@@ -225,7 +226,7 @@ jobs:
           | :--- | :--- | :--- |
           | \`install.sh\` | \`${INST_FP}\` | \`${INST_SHA}\` |
           | \`ArcNodeInstaller.dmg\` | \`${DMG_FP}\` | \`${DMG_SHA}\` |
-          | \`arc-node\` | — | \`${CLI_SHA}\` |
+          | \`arc-node\` | \`${CLI_FP}\` | \`${CLI_SHA}\` |
 
           Checksums for every artifact are in [\`SHA256SUMS\`](https://github.com/buildquietly11/arc-node-installer/releases/download/${TAG_NAME}/SHA256SUMS).
 
